@@ -1,14 +1,8 @@
---! Crustfuscate v1.1 — Single-file obfuscator
+--! Crustfuscate v1.1 — Single-file obfuscator (patched: web-safe)
 --! Lua 5.1+ / 5.4 / Luau compatible for the *host*; output targets are selectable.
 --! Usage: lua crustfuscate.lua --input script.lua --output out.lua --target lua51 --preset standard
 --!
 --! Macro prefix: CFS. All CFS_* identifiers are reserved.
---!
---! v1.1 adds:
---!   * Junk code injection (dead vars, fake loops, unreachable branches)
---!   * Control-flow flattening (state-machine lowering)
---!   * Per-build random string keys + optional runtime-derived key binding
---!   * Bytecode integrity verification (checksum + tamper crash)
 
 local Crustfuscate = {}
 
@@ -85,39 +79,45 @@ function Lexer:advance(n)
 end
 function Lexer:add(t,v,line) self.tokens[#self.tokens+1] = {type=t, value=v, line=line or self.line} end
 
+-- PATCHED: iterative (no per-character method frames) — prevents stack overflow
 function Lexer:readString(q)
     local startLine = self.line
     self:advance()
-    local buf = {}
-    while self.pos <= self.len do
-        local c = self:peek()
-        if c == q then self:advance(); self:add("string", table.concat(buf), startLine); return end
+    local buf, n = {}, 0
+    local pos, src, len = self.pos, self.src, self.len
+    while pos <= len do
+        local c = src:sub(pos, pos)
+        if c == q then
+            self.pos = pos + 1
+            self:add("string", table.concat(buf), startLine)
+            return
+        end
         if c == "\\" then
-            self:advance()
-            local e = self:peek()
-            if e=="n" then buf[#buf+1]="\n"; self:advance()
-            elseif e=="t" then buf[#buf+1]="\t"; self:advance()
-            elseif e=="r" then buf[#buf+1]="\r"; self:advance()
-            elseif e=="\\" then buf[#buf+1]="\\"; self:advance()
-            elseif e=="\"" then buf[#buf+1]="\""; self:advance()
-            elseif e=="'" then buf[#buf+1]="'"; self:advance()
-            elseif e=="\n" then buf[#buf+1]="\n"; self:advance()
-            elseif e=="x" then
-                self:advance()
-                local h = self.src:sub(self.pos,self.pos+1); self:advance(2)
-                buf[#buf+1] = string.char(tonumber(h,16) or 0)
-            elseif e:match("[0-9]") then
-                local num=""
+            pos = pos + 1
+            local e = src:sub(pos, pos)
+            if e == "n" then buf[n+1] = "\n"; pos = pos + 1
+            elseif e == "t" then buf[n+1] = "\t"; pos = pos + 1
+            elseif e == "r" then buf[n+1] = "\r"; pos = pos + 1
+            elseif e == "\\" or e == "\"" or e == "'" then buf[n+1] = e; pos = pos + 1
+            elseif e == "\n" then buf[n+1] = "\n"; pos = pos + 1; self.line = self.line + 1
+            elseif e == "x" then
+                pos = pos + 1
+                buf[n+1] = string.char(tonumber(src:sub(pos, pos+1), 16) or 0)
+                pos = pos + 2
+            elseif e:match("%d") then
+                local num = ""
                 for _=1,3 do
-                    if self:peek():match("[0-9]") then num=num..self:peek(); self:advance() else break end
+                    local d = src:sub(pos, pos)
+                    if d:match("%d") then num = num .. d; pos = pos + 1 else break end
                 end
-                buf[#buf+1] = string.char(tonumber(num) % 256)
-            else buf[#buf+1]=e; self:advance() end
+                buf[n+1] = string.char(tonumber(num) % 256)
+            else buf[n+1] = e; pos = pos + 1 end
+            n = n + 1
         else
-            buf[#buf+1] = c; self:advance()
+            buf[n+1] = c; pos = pos + 1; n = n + 1
         end
     end
-    error("unterminated string at line "..startLine)
+    error("unterminated string at line " .. startLine)
 end
 
 function Lexer:readLong()
@@ -727,7 +727,6 @@ end
 
 function Junk.inject(ast, rng, density)
     density = density or 1
-
     local processStmtList
     local walk
 
@@ -1053,7 +1052,20 @@ local function randomKeyBytes(rng, n)
     return b
 end
 
+-- PATCHED: depth guard turns deep macro recursion into a clear error
 function Compiler:expandMacro(f, e)
+    self.macroDepth = (self.macroDepth or 0) + 1
+    if self.macroDepth > 32 then
+        self.macroDepth = self.macroDepth - 1
+        error("CFS macro nesting too deep (max 32)")
+    end
+    local ok, result = pcall(self._expandMacroInner, self, f, e)
+    self.macroDepth = self.macroDepth - 1
+    if not ok then error(result, 0) end
+    return result
+end
+
+function Compiler:_expandMacroInner(f, e)
     local fn = e.fn.kind == "Name" and e.fn.name or nil
     if not fn then return nil end
 
@@ -1095,9 +1107,6 @@ function Compiler:expandMacro(f, e)
         local cryptR = self:allocReg(f)
         local ci = self:const(f, encrypted)
         self:emit(f, "LOADK", cryptR, ci)
-        local keyR = self:allocReg(f)
-        local ki = self:const(f, #keyBytes)
-        self:emit(f, "LOADK", keyR, ki)
         local ktblR = self:allocReg(f)
         self:emit(f, "NEWTABLE", ktblR)
         for i, b in ipairs(keyBytes) do
@@ -1724,6 +1733,7 @@ local function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, preset, targe
 
     local L = {}
     L[#L+1] = "-- crustfuscated "..(preset or "standard")
+    L[#L+1] = "local unpack = table.unpack or unpack"
     L[#L+1] = "local __cf = {}"
     L[#L+1] = "do"
     L[#L+1] = "  local SBOX="..sboxStr
@@ -1862,13 +1872,18 @@ end
 local function callFunc(fi, ...)
   local F = __funcs[fi]
   local R = {}
-  for i = 1, F.regs do R[i] = nil end
+  local nargs = select("#", ...)
   local args = {...}
   for i = 1, F.nparams do R[i] = args[i] end
+  local va = {}
+  if F.vararg then
+    for i = F.nparams + 1, nargs do va[#va+1] = args[i] end
+  end
   local pc = 1
   local K = F.consts
   local code = F.code
   local stackallocs = {}
+  local _ENV = _ENV or _G
   while pc <= #code do
     local ins = code[pc]
     local op = ins.op
@@ -1913,12 +1928,10 @@ local function callFunc(fi, ...)
         elseif name == "CALL" then
             h = {
                 "local base=a[1]+1",
-                "local nargs=a[2]",
+                "local nargs2=a[2]",
                 "local nres=a[3]",
                 "local fn=R[base]",
-                "local callargs={}",
-                "for k=1,nargs do callargs[k]=R[base+k] end",
-                "local results={fn(unpackHelper(callargs))}",
+                "local results={fn(unpack(R, base+1, base+nargs2))}",
                 "for k=1,nres do if results[k]~=nil then R[base+k-1]=results[k] end end",
             }
         elseif name == "RETURN" then
@@ -1926,7 +1939,7 @@ local function callFunc(fi, ...)
                 "local base=a[1]+1",
                 "local n=a[2]",
                 "if n==0 then return end",
-                "return unpackHelper(R, base, base+n-1)",
+                "return unpack(R, base, base+n-1)",
             }
         elseif name == "NEWTABLE" then h = {"R[a[1]+1] = {}"}
         elseif name == "GETTABLE" then h = {"R[a[1]+1] = R[a[2]+1][R[a[3]+1]]"}
@@ -1937,7 +1950,7 @@ local function callFunc(fi, ...)
         elseif name == "SETUPVAL" then h = {"-- noop"}
         elseif name == "CLOSURE" then h = {"R[a[1]+1] = function(...) return callFunc(a[2], ...) end"}
         elseif name == "VARARG" then
-            h = {"local n=a[2]", "for k=1,n do R[a[1]+k] = nil end"}
+            h = {"local n=a[2]", "for k=1,n do R[a[1]+k] = va[k] end"}
         elseif name == "MORPH" then
             h = {
                 "if a[4]==1 then",
@@ -2005,6 +2018,13 @@ function Builder.build(source, opts)
     local target = opts.target or "lua51"
     local seed = opts.seed
 
+    -- Guard: refuse to re-obfuscate output (prevents stack overflow on paste-back)
+    if type(source) == "string"
+       and source:find("-- crustfuscated", 1, true)
+       and source:find("local __cf", 1, true) then
+        error("input already looks obfuscated; refusing to re-obfuscate")
+    end
+
     local rng = make_rng(seed)
 
     local tokens = Lexer.new(source):tokenize()
@@ -2062,12 +2082,6 @@ local function cli(args)
         elseif a=="--help" or a=="-h" then
             print("Crustfuscate v1.1")
             print("Usage: crustfuscate.lua --input file.lua [--output out.lua] [--target lua51|lua54|luau] [--preset fast|standard|strong|max] [--seed N]")
-            print("")
-            print("Presets:")
-            print("  fast     - minimal protection, small output")
-            print("  standard - junk injection + flattening")
-            print("  strong   - more junk + flattening")
-            print("  max      - maximum junk density + flattening")
             return
         else error("unknown arg: "..tostring(a)) end
         i = i + 1
@@ -2088,5 +2102,5 @@ if arg and arg[0] and (arg[0]:match("crustfuscate") or #arg > 0) then
 end
 
 Crustfuscate.build = Builder.build
-Crustfuscate.version = "1.1.1"
+Crustfuscate.version = "1.1"
 return Crustfuscate
