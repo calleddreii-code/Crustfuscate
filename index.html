@@ -7,7 +7,6 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js"></script>
   <style>
     :root {
       --bg-deep: #071022;
@@ -75,7 +74,6 @@
       gap: 13px;
     }
 
-    /* Header */
     .topbar {
       display: flex;
       flex-wrap: wrap;
@@ -106,7 +104,6 @@
       flex-shrink: 0;
     }
 
-    /* Cartoon-ish blue title */
     .brand-title h1 {
       margin: 0;
       font-family: "Baloo 2", var(--sans);
@@ -166,7 +163,6 @@
     .dot.connected { background: var(--success); box-shadow: 0 0 8px rgba(132, 204, 22, 0.75); }
     .dot.error { background: var(--danger); box-shadow: 0 0 8px rgba(239, 68, 68, 0.75); }
 
-    /* Buttons */
     .btn {
       display: inline-flex;
       align-items: center;
@@ -216,7 +212,6 @@
       border-radius: 6px;
     }
 
-    /* Controls */
     .controls {
       display: flex;
       flex-wrap: wrap;
@@ -277,7 +272,6 @@
       font-family: var(--mono);
     }
 
-    /* Alert */
     .alert-error {
       display: none;
       padding: 10px 14px;
@@ -292,7 +286,6 @@
     }
     .alert-error.visible { display: block; }
 
-    /* Workbench */
     .workbench {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -351,7 +344,6 @@
       flex-wrap: wrap;
     }
 
-    /* Macro chips */
     .macro-bar {
       display: flex;
       align-items: center;
@@ -380,7 +372,6 @@
       color: #fff;
     }
 
-    /* Editors */
     .editor-wrap {
       position: relative;
       flex: 1;
@@ -429,7 +420,6 @@
       font-weight: 700;
     }
 
-    /* Console */
     .console-panel {
       display: none;
       flex-direction: column;
@@ -454,7 +444,6 @@
     .console-body.is-err { color: #fca5a5; }
     .console-body.is-ok { color: #bef264; }
 
-    /* Modal */
     .modal-backdrop {
       display: none;
       position: fixed;
@@ -523,12 +512,6 @@
       color: var(--blue-300);
     }
 
-    .hint {
-      font-size: 0.76rem;
-      color: var(--text-muted);
-      line-height: 1.45;
-    }
-
     .toast {
       position: fixed;
       bottom: 20px;
@@ -553,6 +536,18 @@
     }
 
     .hidden-input { display: none; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinner {
+      display: inline-block;
+      width: 14px; height: 14px;
+      border: 2px solid rgba(255,255,255,0.35);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      vertical-align: -2px;
+      margin-right: 4px;
+    }
   </style>
 </head>
 <body>
@@ -636,15 +631,15 @@
         </div>
 
         <div class="macro-bar">
-          <button class="macro-chip" data-snippet='CFS_ENCSTR("secret_token")' title="Encrypt a constant string">CFS_ENCSTR</button>
-          <button class="macro-chip" data-snippet='CFS_ENCNUM(1337)' title="Encrypt a constant number">CFS_ENCNUM</button>
-          <button class="macro-chip" data-snippet='CFS_ENCBUF("payload")' title="Encrypt a constant buffer">CFS_ENCBUF</button>
-          <button class="macro-chip" data-snippet='CFS_REWRITE(x + 1, { preset = "standard" })' title="Mark expression for MORPH rewrite">CFS_REWRITE</button>
-          <button class="macro-chip" data-snippet='CFS_STACKALLOC(16)' title="Allocate a VM stack table">CFS_STACKALLOC</button>
-          <button class="macro-chip" data-snippet='CFS_NO_VIRTUALIZE(function() return 1 end)' title="Mark function literal native">CFS_NO_VIRTUALIZE</button>
-          <button class="macro-chip" data-snippet='CFS_PRECHECK(function() return 42 end, 42)' title="Runtime precheck assertion">CFS_PRECHECK</button>
-          <button class="macro-chip" data-snippet='CFS_OBFUSCATED' title="True when obfuscated">CFS_OBFUSCATED</button>
-          <button class="macro-chip" data-snippet='CFS_CRASH()' title="Trigger VM tamper crash">CFS_CRASH</button>
+          <button class="macro-chip" data-snippet='CFS_ENCSTR("secret_token")'>CFS_ENCSTR</button>
+          <button class="macro-chip" data-snippet='CFS_ENCNUM(1337)'>CFS_ENCNUM</button>
+          <button class="macro-chip" data-snippet='CFS_ENCBUF("payload")'>CFS_ENCBUF</button>
+          <button class="macro-chip" data-snippet='CFS_REWRITE(x + 1, { preset = "standard" })'>CFS_REWRITE</button>
+          <button class="macro-chip" data-snippet='CFS_STACKALLOC(16)'>CFS_STACKALLOC</button>
+          <button class="macro-chip" data-snippet='CFS_NO_VIRTUALIZE(function() return 1 end)'>CFS_NO_VIRTUALIZE</button>
+          <button class="macro-chip" data-snippet='CFS_PRECHECK(function() return 42 end, 42)'>CFS_PRECHECK</button>
+          <button class="macro-chip" data-snippet='CFS_OBFUSCATED'>CFS_OBFUSCATED</button>
+          <button class="macro-chip" data-snippet='CFS_CRASH()'>CFS_CRASH</button>
         </div>
 
         <div class="editor-wrap">
@@ -669,7 +664,7 @@
             <span class="pane-tag">.lua</span>
           </div>
           <div class="pane-actions">
-            <button class="btn btn-sm" id="testRunBtn" disabled title="Run in sandbox">Test</button>
+            <button class="btn btn-sm" id="testRunBtn" disabled>Test</button>
             <button class="btn btn-sm" id="copyOutputBtn" disabled>Copy</button>
             <button class="btn btn-sm" id="downloadOutputBtn" disabled>Download</button>
           </div>
@@ -745,11 +740,6 @@
 
   <script>
     (function () {
-      const CANDIDATE_URLS = [
-        "../../src/crustfuscate.lua",
-        "./crustfuscate.lua"
-      ];
-
       const SAMPLE_SCRIPT = `-- Crustfuscate sample
 local secret = CFS_ENCSTR("Hello from Crustfuscate!")
 local magic  = CFS_ENCNUM(42)
@@ -809,11 +799,37 @@ print("Total:", total)`;
 
       const state = {
         mode: "browser",
-        luaState: null,
         engineReady: false,
         apiUrl: "http://localhost:8080/api/obfuscate"
       };
 
+      // ----- Worker client -----
+      const worker = new Worker("engine-worker.js");
+      let nextReqId = 1;
+      const pending = new Map();
+
+      worker.addEventListener("message", (ev) => {
+        const { id, kind, ...rest } = ev.data;
+        const p = pending.get(id);
+        if (!p) return;
+        pending.delete(id);
+        if (kind === "error") p.reject(new Error(rest.message));
+        else p.resolve(rest);
+      });
+      worker.addEventListener("error", (ev) => {
+        showError("Engine worker crashed: " + (ev.message || "unknown error"));
+        setStatus("error", "Engine crashed");
+      });
+
+      function workerCall(kind, payload) {
+        return new Promise((resolve, reject) => {
+          const id = nextReqId++;
+          pending.set(id, { resolve, reject });
+          worker.postMessage({ id, kind, payload });
+        });
+      }
+
+      // ----- UI helpers -----
       function showToast(msg) {
         el.toast.textContent = msg;
         el.toast.classList.add("show");
@@ -854,134 +870,40 @@ print("Total:", total)`;
         const hasOut = outVal.length > 0;
         el.copyOutputBtn.disabled = !hasOut;
         el.downloadOutputBtn.disabled = !hasOut;
-        el.testRunBtn.disabled = !hasOut || typeof window.fengari === "undefined";
+        el.testRunBtn.disabled = !hasOut;
       }
 
-      function initEngineFromSource(luaCode, sourceLabel) {
-        if (typeof window.fengari === "undefined") {
-          throw new Error("Fengari failed to load");
-        }
-        const { lua, lauxlib, lualib, to_luastring, to_jsstring } = window.fengari;
-
-        const L = lauxlib.luaL_newstate();
-        lualib.luaL_openlibs(L);
-
-        lua.lua_pushnil(L);
-        lua.lua_setglobal(L, to_luastring("arg"));
-
-        const status = lauxlib.luaL_loadbuffer(
-          L,
-          to_luastring(luaCode),
-          luaCode.length,
-          to_luastring("crustfuscate.lua")
-        );
-        if (status !== 0) {
-          throw new Error("Parse: " + to_jsstring(lua.lua_tostring(L, -1)));
-        }
-        if (lua.lua_pcall(L, 0, 1, 0) !== 0) {
-          throw new Error("Init: " + to_jsstring(lua.lua_tostring(L, -1)));
-        }
-
-        lua.lua_setglobal(L, to_luastring("__CrustfuscateEngine"));
-
-        const verCheck = `
-          if type(__CrustfuscateEngine) ~= "table" or type(__CrustfuscateEngine.build) ~= "function" then
-            error("loaded file is not a Crustfuscate engine")
-          end
-          return tostring(__CrustfuscateEngine.version or "?")
-        `;
-        if (lauxlib.luaL_loadstring(L, to_luastring(verCheck)) !== 0 || lua.lua_pcall(L, 0, 1, 0) !== 0) {
-          throw new Error(to_jsstring(lua.lua_tostring(L, -1)));
-        }
-        const version = to_jsstring(lua.lua_tostring(L, -1));
-        lua.lua_pop(L, 1);
-
-        state.luaState = L;
-        state.engineReady = true;
-        state.mode = "browser";
-
-        el.obfuscateBtn.disabled = false;
-        setStatus("connected", `v${version} · ${sourceLabel}`);
-        showError("");
-      }
-
-      async function loadEngineFromUrl(url) {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const code = await res.text();
-        initEngineFromSource(code, url);
-      }
-
+      // ----- Engine load -----
       async function autoConnectEngine() {
         setStatus("", "Loading engine…");
         el.obfuscateBtn.disabled = true;
 
-        if (typeof window.fengari === "undefined") {
-          setStatus("error", "Fengari unavailable");
-          showError("Fengari failed to load from CDN.");
-          return;
-        }
-
+        const urls = ["../../src/crustfuscate.lua", "./crustfuscate.lua"];
         const errors = [];
-        for (const url of CANDIDATE_URLS) {
+        for (const url of urls) {
           try {
-            await loadEngineFromUrl(url);
+            const res = await fetch(url, { cache: "no-store" });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const code = await res.text();
+            const loaded = await workerCall("load", { code, label: url });
+            state.engineReady = true;
+            state.mode = "browser";
             el.engineUrlInput.value = url;
+            el.obfuscateBtn.disabled = false;
+            setStatus("connected", `v${loaded.version}`);
+            showError("");
             return;
           } catch (err) {
             errors.push(`${url}: ${err.message}`);
           }
         }
-
         setStatus("error", "Engine not loaded");
         showError("Could not load crustfuscate.lua:\n" + errors.join("\n"));
       }
 
-      function runBrowserObfuscate(source, target, preset, seed) {
-        const { lua, lauxlib, to_luastring, to_jsstring } = window.fengari;
-        const L = state.luaState;
-
-        lua.lua_pushstring(L, to_luastring(source));
-        lua.lua_setglobal(L, to_luastring("__CF_SRC"));
-        lua.lua_pushstring(L, to_luastring(target));
-        lua.lua_setglobal(L, to_luastring("__CF_TARGET"));
-        lua.lua_pushstring(L, to_luastring(preset));
-        lua.lua_setglobal(L, to_luastring("__CF_PRESET"));
-        if (seed !== null && seed !== undefined && !Number.isNaN(seed)) {
-          lua.lua_pushinteger(L, seed);
-        } else {
-          lua.lua_pushnil(L);
-        }
-        lua.lua_setglobal(L, to_luastring("__CF_SEED"));
-
-        const runner = `
-          local ok, res = pcall(function()
-            return __CrustfuscateEngine.build(__CF_SRC, {
-              target = __CF_TARGET,
-              preset = __CF_PRESET,
-              seed   = __CF_SEED
-            })
-          end)
-          __CF_OK = ok
-          __CF_RES = tostring(res)
-        `;
-
-        if (lauxlib.luaL_loadstring(L, to_luastring(runner)) !== 0 || lua.lua_pcall(L, 0, 0, 0) !== 0) {
-          const err = to_jsstring(lua.lua_tostring(L, -1));
-          lua.lua_pop(L, 1);
-          throw new Error(err);
-        }
-
-        lua.lua_getglobal(L, to_luastring("__CF_OK"));
-        const ok = lua.lua_toboolean(L, -1);
-        lua.lua_pop(L, 1);
-
-        lua.lua_getglobal(L, to_luastring("__CF_RES"));
-        const resultStr = to_jsstring(lua.lua_tostring(L, -1));
-        lua.lua_pop(L, 1);
-
-        if (!ok) throw new Error(resultStr);
-        return resultStr;
+      async function runBrowserObfuscate(source, target, preset, seed) {
+        const res = await workerCall("build", { source, target, preset, seed });
+        return res.output;
       }
 
       async function runApiObfuscate(source, target, preset, seed) {
@@ -1002,6 +924,7 @@ print("Total:", total)`;
         }
       }
 
+      // ----- Obfuscate -----
       async function handleObfuscate() {
         const source = el.inputCode.value;
         if (!source.trim()) {
@@ -1012,7 +935,7 @@ print("Total:", total)`;
         showError("");
         el.obfuscateBtn.disabled = true;
         const originalBtnHtml = el.obfuscateBtn.innerHTML;
-        el.obfuscateBtn.textContent = "Working…";
+        el.obfuscateBtn.innerHTML = '<span class="spinner"></span>Working…';
 
         const target = el.targetSelect.value;
         const preset = el.presetSelect.value;
@@ -1024,7 +947,7 @@ print("Total:", total)`;
           let out;
           if (state.mode === "browser") {
             if (!state.engineReady) throw new Error("Engine not loaded.");
-            out = runBrowserObfuscate(source, target, preset, seed);
+            out = await runBrowserObfuscate(source, target, preset, seed);
           } else {
             out = await runApiObfuscate(source, target, preset, seed);
           }
@@ -1046,62 +969,26 @@ print("Total:", total)`;
         }
       }
 
-      function handleTestRun() {
+      // ----- Sandbox -----
+      async function handleTestRun() {
         const code = el.outputCode.value;
-        if (!code || typeof window.fengari === "undefined") return;
-
-        const { lua, lauxlib, lualib, to_luastring, to_jsstring } = window.fengari;
-        const S = lauxlib.luaL_newstate();
-        lualib.luaL_openlibs(S);
-
-        lua.lua_pushstring(S, to_luastring(code));
-        lua.lua_setglobal(S, to_luastring("__CF_RUN_CODE"));
-
-        const harness = `
-          local __logs = {}
-          unpack = unpack or table.unpack
-          print = function(...)
-            local t = {}
-            local n = select("#", ...)
-            for i = 1, n do t[i] = tostring(select(i, ...)) end
-            __logs[#__logs + 1] = table.concat(t, "\\t")
-          end
-          local fn, lerr = load(__CF_RUN_CODE, "out.lua")
-          if not fn then
-            __SB_OK = false
-            __SB_MSG = "Compile Error: " .. tostring(lerr)
-          else
-            local ok, res = pcall(fn)
-            __SB_OK = ok
-            if not ok then
-              if #__logs > 0 then
-                __SB_MSG = table.concat(__logs, "\\n") .. "\\nRuntime Error: " .. tostring(res)
-              else
-                __SB_MSG = "Runtime Error: " .. tostring(res)
-              end
-            else
-              if res ~= nil then __logs[#__logs + 1] = "[return] " .. tostring(res) end
-              __SB_MSG = (#__logs > 0) and table.concat(__logs, "\\n") or "(no output)"
-            end
-          end
-        `;
-
-        lauxlib.luaL_loadstring(S, to_luastring(harness));
-        lua.lua_pcall(S, 0, 0, 0);
-
-        lua.lua_getglobal(S, to_luastring("__SB_OK"));
-        const ok = lua.lua_toboolean(S, -1);
-        lua.lua_pop(S, 1);
-
-        lua.lua_getglobal(S, to_luastring("__SB_MSG"));
-        const msg = to_jsstring(lua.lua_tostring(S, -1));
-        lua.lua_pop(S, 1);
-
-        el.consoleBody.textContent = msg;
-        el.consoleBody.className = "console-body " + (ok ? "is-ok" : "is-err");
-        el.consolePanel.classList.add("visible");
+        if (!code) return;
+        try {
+          el.testRunBtn.disabled = true;
+          const r = await workerCall("sandbox", { code });
+          el.consoleBody.textContent = r.msg;
+          el.consoleBody.className = "console-body " + (r.ok ? "is-ok" : "is-err");
+          el.consolePanel.classList.add("visible");
+        } catch (err) {
+          el.consoleBody.textContent = String(err.message || err);
+          el.consoleBody.className = "console-body is-err";
+          el.consolePanel.classList.add("visible");
+        } finally {
+          el.testRunBtn.disabled = false;
+        }
       }
 
+      // ----- Wire up events -----
       el.inputCode.addEventListener("input", updateStats);
 
       el.randomSeedBtn.addEventListener("click", () => {
@@ -1212,7 +1099,14 @@ print("Total:", total)`;
         const url = el.engineUrlInput.value.trim() || "../../src/crustfuscate.lua";
         try {
           setStatus("", "Loading…");
-          await loadEngineFromUrl(url);
+          const res = await fetch(url, { cache: "no-store" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const code = await res.text();
+          const loaded = await workerCall("load", { code, label: url });
+          state.engineReady = true;
+          state.mode = "browser";
+          el.obfuscateBtn.disabled = false;
+          setStatus("connected", `v${loaded.version}`);
           closeModal();
           showToast("Loaded");
         } catch (err) {
@@ -1227,7 +1121,11 @@ print("Total:", total)`;
         if (!file) return;
         try {
           const code = await file.text();
-          initEngineFromSource(code, file.name);
+          const loaded = await workerCall("load", { code, label: file.name });
+          state.engineReady = true;
+          state.mode = "browser";
+          el.obfuscateBtn.disabled = false;
+          setStatus("connected", `v${loaded.version}`);
           closeModal();
           showToast("Loaded");
         } catch (err) {
