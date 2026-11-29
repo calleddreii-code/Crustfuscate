@@ -740,6 +740,8 @@
 
   <script>
     (function () {
+      "use strict";
+
       const SAMPLE_SCRIPT = `-- Crustfuscate sample
 local secret = CFS_ENCSTR("Hello from Crustfuscate!")
 local magic  = CFS_ENCNUM(42)
@@ -807,46 +809,75 @@ print("Total:", total)`;
       const worker = new Worker("engine-worker.js");
       let nextReqId = 1;
       const pending = new Map();
+      let workerBooted = false;
 
-      worker.addEventListener("message", (ev) => {
-        const { id, kind, ...rest } = ev.data;
+      const bootTimer = setTimeout(function () {
+        if (workerBooted) return;
+        setStatus("error", "Worker never started");
+        showError(
+          "The engine worker did not start.\n\n" +
+          "Most common causes:\n" +
+          "  1. engine-worker.js is missing next to index.html\n" +
+          "  2. You opened index.html as file:// (must be http://)\n" +
+          "  3. A Content-Security-Policy is blocking worker scripts\n\n" +
+          "Open DevTools → Console for the exact error from the browser."
+        );
+      }, 2000);
+
+      worker.addEventListener("message", function (ev) {
+        const data = ev.data || {};
+        const kind = data.kind;
+        const id = data.id;
+        const message = data.message;
 
         if (kind === "boot") {
-          // Worker module loaded successfully; ready for commands
+          workerBooted = true;
+          clearTimeout(bootTimer);
+          setStatus("", "Loading engine…");
+          return;
+        }
+        if (kind === "fengari-loaded") {
+          console.log("[engine-worker] Fengari loaded from", data.source);
+          return;
+        }
+        if (kind === "ready") {
+          console.log("[engine-worker] ready");
           return;
         }
         if (kind === "fatal") {
           setStatus("error", "Engine fatal");
-          showError(rest.message);
-          console.error("[engine-worker] fatal:", rest.message);
+          showError(message || "Unknown fatal error in engine worker");
+          console.error("[engine-worker] fatal:", message);
           return;
         }
 
         const p = pending.get(id);
         if (!p) return;
         pending.delete(id);
-        if (kind === "error") p.reject(new Error(rest.message));
-        else p.resolve(rest);
+        if (kind === "error") p.reject(new Error(message || "unknown worker error"));
+        else p.resolve(data);
       });
 
-      worker.addEventListener("error", (ev) => {
-        ev.preventDefault();
+      worker.addEventListener("error", function (ev) {
+        if (ev.preventDefault) ev.preventDefault();
         setStatus("error", "Engine crashed");
         showError(
-          "Engine worker crashed before it could report a message.\n" +
-          (ev.message ? "Reason: " + ev.message + "\n" : "") +
-          (ev.filename ? "At: " + ev.filename + ":" + ev.lineno + "\n" : "") +
-          "\nCheck that engine-worker.js exists next to index.html, " +
-          "and that you are serving over http:// (not file://)."
+          "The engine worker died before it could respond.\n\n" +
+          (ev.message ? "Browser reported: " + ev.message + "\n" : "") +
+          (ev.filename ? "In file: " + ev.filename + " line " + ev.lineno + "\n" : "") +
+          "\nCheck:\n" +
+          "  • engine-worker.js exists next to index.html\n" +
+          "  • You're on http:// (not file://)\n" +
+          "  • DevTools → Console tab shows the browser's actual error"
         );
-        console.error("[engine-worker] error:", ev);
+        console.error("[engine-worker] onerror:", ev);
       });
 
       function workerCall(kind, payload) {
-        return new Promise((resolve, reject) => {
+        return new Promise(function (resolve, reject) {
           const id = nextReqId++;
-          pending.set(id, { resolve, reject });
-          worker.postMessage({ id, kind, payload });
+          pending.set(id, { resolve: resolve, reject: reject });
+          worker.postMessage({ id: id, kind: kind, payload: payload });
         });
       }
 
@@ -855,7 +886,7 @@ print("Total:", total)`;
         el.toast.textContent = msg;
         el.toast.classList.add("show");
         clearTimeout(showToast._t);
-        showToast._t = setTimeout(() => el.toast.classList.remove("show"), 2200);
+        showToast._t = setTimeout(function () { el.toast.classList.remove("show"); }, 2200);
       }
 
       function setStatus(kind, text) {
@@ -886,8 +917,8 @@ print("Total:", total)`;
       function updateStats() {
         const inVal = el.inputCode.value;
         const outVal = el.outputCode.value;
-        el.inputStats.textContent = `${formatBytes(new Blob([inVal]).size)} · ${countLines(inVal)} lines`;
-        el.outputStats.textContent = `${formatBytes(new Blob([outVal]).size)} · ${countLines(outVal)} lines`;
+        el.inputStats.textContent = formatBytes(new Blob([inVal]).size) + " · " + countLines(inVal) + " lines";
+        el.outputStats.textContent = formatBytes(new Blob([outVal]).size) + " · " + countLines(outVal) + " lines";
         const hasOut = outVal.length > 0;
         el.copyOutputBtn.disabled = !hasOut;
         el.downloadOutputBtn.disabled = !hasOut;
@@ -901,21 +932,25 @@ print("Total:", total)`;
 
         const urls = ["./crustfuscate.lua"];
         const errors = [];
-        for (const url of urls) {
+        for (let i = 0; i < urls.length; i++) {
+          const url = urls[i];
           try {
             const res = await fetch(url, { cache: "no-store" });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            if (!res.ok) throw new Error("HTTP " + res.status);
             const code = await res.text();
-            const loaded = await workerCall("load", { code, label: url });
+            if (code.length < 100) {
+              throw new Error("crustfuscate.lua looks empty (" + code.length + " bytes)");
+            }
+            const loaded = await workerCall("load", { code: code, label: url });
             state.engineReady = true;
             state.mode = "browser";
             el.engineUrlInput.value = url;
             el.obfuscateBtn.disabled = false;
-            setStatus("connected", `v${loaded.version}`);
+            setStatus("connected", "v" + loaded.version);
             showError("");
             return;
           } catch (err) {
-            errors.push(`${url}: ${err.message}`);
+            errors.push(url + ": " + (err && err.message ? err.message : String(err)));
           }
         }
         setStatus("error", "Engine not loaded");
@@ -923,7 +958,7 @@ print("Total:", total)`;
       }
 
       async function runBrowserObfuscate(source, target, preset, seed) {
-        const res = await workerCall("build", { source, target, preset, seed });
+        const res = await workerCall("build", { source: source, target: target, preset: preset, seed: seed });
         return res.output;
       }
 
@@ -931,14 +966,14 @@ print("Total:", total)`;
         const res = await fetch(state.apiUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ source, target, preset, seed })
+          body: JSON.stringify({ source: source, target: target, preset: preset, seed: seed })
         });
         const text = await res.text();
-        if (!res.ok) throw new Error(`HTTP ${res.status}: ${text}`);
+        if (!res.ok) throw new Error("HTTP " + res.status + ": " + text);
         try {
           const data = JSON.parse(text);
           if (data.error) throw new Error(data.error);
-          return data.output ?? text;
+          return (data.output != null) ? data.output : text;
         } catch (e) {
           if (e instanceof SyntaxError) return text;
           throw e;
@@ -979,11 +1014,12 @@ print("Total:", total)`;
           const outBytes = new Blob([out]).size;
           const ratio = (outBytes / inBytes).toFixed(2);
           el.buildMetrics.innerHTML =
-            `<span class="stat-highlight">${dt} ms</span> · <span class="stat-highlight">${ratio}x</span>`;
+            '<span class="stat-highlight">' + dt + ' ms</span> · ' +
+            '<span class="stat-highlight">' + ratio + 'x</span>';
           updateStats();
           showToast("Done");
         } catch (err) {
-          showError(err.message || String(err));
+          showError((err && err.message) || String(err));
         } finally {
           el.obfuscateBtn.innerHTML = originalBtnHtml;
           el.obfuscateBtn.disabled = !state.engineReady && state.mode === "browser";
@@ -996,12 +1032,12 @@ print("Total:", total)`;
         if (!code) return;
         try {
           el.testRunBtn.disabled = true;
-          const r = await workerCall("sandbox", { code });
+          const r = await workerCall("sandbox", { code: code });
           el.consoleBody.textContent = r.msg;
           el.consoleBody.className = "console-body " + (r.ok ? "is-ok" : "is-err");
           el.consolePanel.classList.add("visible");
         } catch (err) {
-          el.consoleBody.textContent = String(err.message || err);
+          el.consoleBody.textContent = String((err && err.message) || err);
           el.consoleBody.className = "console-body is-err";
           el.consolePanel.classList.add("visible");
         } finally {
@@ -1012,15 +1048,15 @@ print("Total:", total)`;
       // ---------- Events ----------
       el.inputCode.addEventListener("input", updateStats);
 
-      el.randomSeedBtn.addEventListener("click", () => {
+      el.randomSeedBtn.addEventListener("click", function () {
         el.seedInput.value = Math.floor(Math.random() * 2147483646) + 1;
       });
-      el.clearSeedBtn.addEventListener("click", () => {
+      el.clearSeedBtn.addEventListener("click", function () {
         el.seedInput.value = "";
       });
 
       el.obfuscateBtn.addEventListener("click", handleObfuscate);
-      el.inputCode.addEventListener("keydown", (e) => {
+      el.inputCode.addEventListener("keydown", function (e) {
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
           e.preventDefault();
           if (!el.obfuscateBtn.disabled) handleObfuscate();
@@ -1034,30 +1070,30 @@ print("Total:", total)`;
         }
       });
 
-      document.querySelectorAll(".macro-chip").forEach((chip) => {
-        chip.addEventListener("click", () => {
+      Array.prototype.forEach.call(document.querySelectorAll(".macro-chip"), function (chip) {
+        chip.addEventListener("click", function () {
           const snippet = chip.getAttribute("data-snippet") || "";
-          const start = el.inputCode.selectionStart ?? el.inputCode.value.length;
-          const end = el.inputCode.selectionEnd ?? start;
+          const start = (el.inputCode.selectionStart != null) ? el.inputCode.selectionStart : el.inputCode.value.length;
+          const end = (el.inputCode.selectionEnd != null) ? el.inputCode.selectionEnd : start;
           el.inputCode.focus();
           el.inputCode.setRangeText(snippet, start, end, "end");
           updateStats();
         });
       });
 
-      el.loadSampleBtn.addEventListener("click", () => {
+      el.loadSampleBtn.addEventListener("click", function () {
         el.inputCode.value = SAMPLE_SCRIPT;
         updateStats();
         showToast("Sample loaded");
       });
 
-      el.clearInputBtn.addEventListener("click", () => {
+      el.clearInputBtn.addEventListener("click", function () {
         el.inputCode.value = "";
         updateStats();
       });
 
-      el.uploadSourceBtn.addEventListener("click", () => el.sourceFileInput.click());
-      el.sourceFileInput.addEventListener("change", async (e) => {
+      el.uploadSourceBtn.addEventListener("click", function () { el.sourceFileInput.click(); });
+      el.sourceFileInput.addEventListener("change", async function (e) {
         const file = e.target.files[0];
         if (!file) return;
         el.inputCode.value = await file.text();
@@ -1066,18 +1102,18 @@ print("Total:", total)`;
         e.target.value = "";
       });
 
-      el.copyOutputBtn.addEventListener("click", async () => {
+      el.copyOutputBtn.addEventListener("click", async function () {
         try {
           await navigator.clipboard.writeText(el.outputCode.value);
           showToast("Copied");
-        } catch {
+        } catch (e) {
           el.outputCode.select();
           document.execCommand("copy");
           showToast("Copied");
         }
       });
 
-      el.downloadOutputBtn.addEventListener("click", () => {
+      el.downloadOutputBtn.addEventListener("click", function () {
         const blob = new Blob([el.outputCode.value], { type: "text/plain;charset=utf-8" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
@@ -1087,7 +1123,7 @@ print("Total:", total)`;
       });
 
       el.testRunBtn.addEventListener("click", handleTestRun);
-      el.closeConsoleBtn.addEventListener("click", () => {
+      el.closeConsoleBtn.addEventListener("click", function () {
         el.consolePanel.classList.remove("visible");
       });
 
@@ -1102,13 +1138,15 @@ print("Total:", total)`;
 
       el.engineStatusBtn.addEventListener("click", openModal);
       el.closeModalBtn.addEventListener("click", closeModal);
-      el.engineModal.addEventListener("click", (e) => {
+      el.engineModal.addEventListener("click", function (e) {
         if (e.target === el.engineModal) closeModal();
       });
 
-      document.querySelectorAll(".mode-tab").forEach((tab) => {
-        tab.addEventListener("click", () => {
-          document.querySelectorAll(".mode-tab").forEach((t) => t.classList.remove("active"));
+      Array.prototype.forEach.call(document.querySelectorAll(".mode-tab"), function (tab) {
+        tab.addEventListener("click", function () {
+          Array.prototype.forEach.call(document.querySelectorAll(".mode-tab"), function (t) {
+            t.classList.remove("active");
+          });
           tab.classList.add("active");
           const m = tab.dataset.mode;
           el.browserModeSettings.style.display = m === "browser" ? "block" : "none";
@@ -1116,47 +1154,47 @@ print("Total:", total)`;
         });
       });
 
-      el.fetchRepoRelBtn.addEventListener("click", async () => {
+      el.fetchRepoRelBtn.addEventListener("click", async function () {
         const url = el.engineUrlInput.value.trim() || "./crustfuscate.lua";
         try {
           setStatus("", "Loading…");
           const res = await fetch(url, { cache: "no-store" });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) throw new Error("HTTP " + res.status);
           const code = await res.text();
-          const loaded = await workerCall("load", { code, label: url });
+          const loaded = await workerCall("load", { code: code, label: url });
           state.engineReady = true;
           state.mode = "browser";
           el.obfuscateBtn.disabled = false;
-          setStatus("connected", `v${loaded.version}`);
+          setStatus("connected", "v" + loaded.version);
           closeModal();
           showToast("Loaded");
         } catch (err) {
           setStatus("error", "Failed");
-          showError(err.message);
+          showError((err && err.message) || String(err));
         }
       });
 
-      el.pickLocalEngineBtn.addEventListener("click", () => el.engineFileInput.click());
-      el.engineFileInput.addEventListener("change", async (e) => {
+      el.pickLocalEngineBtn.addEventListener("click", function () { el.engineFileInput.click(); });
+      el.engineFileInput.addEventListener("change", async function (e) {
         const file = e.target.files[0];
         if (!file) return;
         try {
           const code = await file.text();
-          const loaded = await workerCall("load", { code, label: file.name });
+          const loaded = await workerCall("load", { code: code, label: file.name });
           state.engineReady = true;
           state.mode = "browser";
           el.obfuscateBtn.disabled = false;
-          setStatus("connected", `v${loaded.version}`);
+          setStatus("connected", "v" + loaded.version);
           closeModal();
           showToast("Loaded");
         } catch (err) {
           setStatus("error", "Local error");
-          showError(err.message);
+          showError((err && err.message) || String(err));
         }
         e.target.value = "";
       });
 
-      el.saveApiModeBtn.addEventListener("click", () => {
+      el.saveApiModeBtn.addEventListener("click", function () {
         state.mode = "api";
         state.apiUrl = el.apiUrlInput.value.trim() || "http://localhost:8080/api/obfuscate";
         el.obfuscateBtn.disabled = false;
