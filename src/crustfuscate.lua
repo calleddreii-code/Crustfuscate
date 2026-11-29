@@ -23,20 +23,25 @@ local function make_rng(seed)
     seed = seed % 2147483647
     if seed == 0 then seed = 1 end
     local s = seed
-    local function next()
+    local self = {}
+    function self:next()
         s = (s * 16807) % 2147483647
         return s
     end
-    local function next_byte() return next() % 256 end
-    local function next_int(lo, hi) return lo + (next() % (hi - lo + 1)) end
-    local function shuffle(tbl)
+    function self:byte()
+        return self:next() % 256
+    end
+    function self:int(lo, hi)
+        return lo + (self:next() % (hi - lo + 1))
+    end
+    function self:shuffle(tbl)
         for i = #tbl, 2, -1 do
-            local j = next_int(1, i)
+            local j = self:int(1, i)
             tbl[i], tbl[j] = tbl[j], tbl[i]
         end
         return tbl
     end
-    return {next=next, byte=next_byte, int=next_int, shuffle=shuffle}
+    return self
 end
 
 --=====================================================================
@@ -678,7 +683,6 @@ end
 --=====================================================================
 -- SECTION 4b: JUNK CODE INJECTION (AST pass)
 --=====================================================================
--- Injects dead code into statement blocks without changing semantics.
 
 local Junk = {}
 
@@ -686,35 +690,30 @@ local function randIdent(rng)
     local letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     local name = ""
     for _=1,rng:int(6,12) do
-        name = name .. letters:sub(rng:int(1,#letters), rng:int(1,#letters))
+        local idx = rng:int(1, #letters)
+        name = name .. letters:sub(idx, idx)
     end
     return "__" .. name
 end
 
--- Generate a single junk statement
 local function genJunk(rng, depth)
     local choice = rng:int(1, 5)
     if choice == 1 then
-        -- local VAR = number
         return {kind="Local", names={randIdent(rng)}, exprs={{kind="Number", v=rng:int(1,9999)}}}
     elseif choice == 2 then
-        -- local VAR = "string"
         return {kind="Local", names={randIdent(rng)},
                 exprs={{kind="String", v=randIdent(rng)}}}
     elseif choice == 3 and depth < 2 then
-        -- if false then ... end
         local inner = {}
         for _=1,rng:int(1,3) do inner[#inner+1] = genJunk(rng, depth+1) end
         return {kind="If",
                 clauses={{cond={kind="False"}, body=inner}},
                 orelse=nil}
     elseif choice == 4 and depth < 2 then
-        -- while false do ... end  (fake loop)
         local inner = {}
         for _=1,rng:int(1,2) do inner[#inner+1] = genJunk(rng, depth+1) end
         return {kind="While", cond={kind="False"}, body=inner}
     else
-        -- do local x = 0; x = x + 1 end (dead arithmetic)
         local n = randIdent(rng)
         return {kind="Do", body={
             {kind="Local", names={n}, exprs={{kind="Number", v=0}}},
@@ -728,40 +727,41 @@ end
 
 function Junk.inject(ast, rng, density)
     density = density or 1
+    local function processList(v)
+        if #v == 0 or type(v[1]) ~= "table" or not v[1].kind then return false end
+        local newList = {}
+        for _, s in ipairs(v) do
+            if rng:int(1, 10) <= density then
+                newList[#newList+1] = genJunk(rng, 0)
+            end
+            newList[#newList+1] = s
+        end
+        for i = #v, 1, -1 do v[i] = nil end
+        for i = 1, #newList do v[i] = newList[i] end
+        return true
+    end
     local function walk(node)
         if type(node) ~= "table" then return end
-        -- Inject into any field that is a list of statements
         for k, v in pairs(node) do
             if k == "kind" then goto continue end
             if type(v) == "table" then
                 if v.kind then
                     walk(v)
                 else
-                    -- Is it a statement list?
-                    local isStmtList = #v > 0 and v[1] and v[1].kind
-                    if isStmtList then
-                        -- inject junk before each real statement with probability
-                        local newList = {}
-                        for _, s in ipairs(v) do
-                            if rng:int(1, 10) <= density then
-                                newList[#newList+1] = genJunk(rng, 0)
-                            end
-                            newList[#newList+1] = s
-                            walk(s)
-                        end
-                        -- replace in place
-                        for i = #v, 1, -1 do v[i] = nil end
-                        for i = 1, #newList do v[i] = newList[i] end
-                    else
+                    local isStmtList = processList(v)
+                    if not isStmtList then
                         for _, x in ipairs(v) do
                             if type(x)=="table" then
                                 if x.kind then walk(x)
                                 elseif x.cond then
                                     walk(x.cond)
-                                    if x.body then walk({body=x.body}) end
+                                    if x.body then processList(x.body) end
+                                    if x.body then for _, b in ipairs(x.body) do walk(b) end end
                                 end
                             end
                         end
+                    else
+                        for _, s in ipairs(v) do walk(s) end
                     end
                 end
             end
@@ -775,16 +775,6 @@ end
 --=====================================================================
 -- SECTION 4c: CONTROL FLOW FLATTENING (AST pass)
 --=====================================================================
--- Converts sequences of statements into a dispatcher loop:
---   local __state = ENTRY
---   while true do
---     if __state == 0 then STMT1; __state = NEXT
---     elseif __state == 1 then STMT2; __state = NEXT
---     ...
---     else break end
---   end
--- Handles assignments and non-control statements. Skips functions, loops, and
--- anything with break/continue/return inside (those keep structure).
 
 local Flatten = {}
 
@@ -806,7 +796,6 @@ local function containsControl(stmts)
 end
 
 local function flattenBody(rng, stmts)
-    -- Split into flattenable runs; emit each run as a state machine
     local out = {}
     local run = {}
     local function flushRun()
@@ -821,12 +810,10 @@ local function flattenBody(rng, stmts)
         local stateAssigns = {}
         for i=1,#run do stateAssigns[i] = stateInit + i end
         local dispatch = {}
-        -- entry state
         dispatch[#dispatch+1] = {
             kind="Local", names={stateVar},
             exprs={{kind="Number", v=stateInit}}
         }
-        -- while true do if stateVar == S1 then ... end
         local whileBody = {}
         for i, s in ipairs(run) do
             local body = {s}
@@ -875,7 +862,7 @@ function Flatten.apply(ast, rng)
                             if x.kind then
                                 if x.kind == "If" then
                                     for _, c in ipairs(x.clauses) do
-                                        if not containsControl(c.body) then
+                                        if c.body and not containsControl(c.body) then
                                             c.body = flattenBody(rng, c.body)
                                         end
                                         walk({body=c.body})
@@ -884,11 +871,11 @@ function Flatten.apply(ast, rng)
                                         x.orelse = flattenBody(rng, x.orelse)
                                     end
                                 elseif x.kind=="While" or x.kind=="Repeat" or x.kind=="NumFor" or x.kind=="GenFor" then
-                                    if not containsControl(x.body) then
+                                    if x.body and not containsControl(x.body) then
                                         x.body = flattenBody(rng, x.body)
                                     end
                                 elseif x.kind=="Function" then
-                                    if not containsControl(x.body) then
+                                    if x.body and not containsControl(x.body) then
                                         x.body = flattenBody(rng, x.body)
                                     end
                                 end
@@ -909,7 +896,6 @@ function Flatten.apply(ast, rng)
             ::continue::
         end
     end
-    -- Flatten top-level chunk body
     if ast.body and not containsControl(ast.body) then
         ast.body = flattenBody(rng, ast.body)
     end
@@ -1180,7 +1166,11 @@ function Compiler:expandMacro(f, e)
         if type(size) ~= "number" or math.floor(size) ~= size or size < 1 then
             error(fn..": size must be a positive integer")
         end
-        local base = (evalConst(args[2] or {kind="Number", v=1}) == 0) and 0 or 1
+        local base = 1
+        if args[2] then
+            local bv = evalConst(args[2])
+            if bv == 0 then base = 0 end
+        end
         local handle = self:allocReg(f)
         self:emit(f, "TNEW", handle, size, base)
         f.stackalloc = f.stackalloc or {}
@@ -1634,7 +1624,6 @@ local function apply_rot(data, rot)
     return table.concat(out)
 end
 
--- Simple additive checksum for integrity verification
 local function checksum(data)
     local s = 0
     for i = 1, #data do
@@ -1705,7 +1694,6 @@ local function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, preset, targe
     L[#L+1] = "  local klen=#KEY"
     L[#L+1] = "  for i=1,#d do d[i]=unxor(d[i],KEY[((i-1)%klen)+1]) end"
     L[#L+1] = "  local plain='' for i=1,#d do plain=plain..string.char(d[i]) end"
-    L[#L+1] = "  -- integrity check: recompute checksum over plaintext"
     L[#L+1] = "  local sum=0 for i=1,#plain do sum=(sum*31+plain:byte(i))%4294967291 end"
     L[#L+1] = "  if sum ~= INTEGRITY then error('crustfuscate: tamper detected') end"
     L[#L+1] = "  __cf.plain=plain"
@@ -1773,7 +1761,6 @@ local function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, preset, targe
     L[#L+1] = "  end"
     L[#L+1] = "end"
 
-    -- runtime integrity: verify each function's code array
     L[#L+1] = "local function __verify()"
     L[#L+1] = "  local h=0"
     L[#L+1] = "  for i,F in ipairs(__funcs) do"
@@ -1781,7 +1768,6 @@ local function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, preset, targe
     L[#L+1] = "    for j,ins in ipairs(F.code) do h=(h*31 + ins.op) % 4294967291 end"
     L[#L+1] = "  end"
     L[#L+1] = "  if h ~= INTEGRITY % 4294967291 then"
-    L[#L+1] = "    -- if code was modified, crash. This check is coarse but real."
     L[#L+1] = "    error('crustfuscate: integrity failure')"
     L[#L+1] = "  end"
     L[#L+1] = "end"
@@ -1978,7 +1964,6 @@ function Builder.build(source, opts)
     local ast = Parser.new(tokens):parseChunk()
     check_reserved(ast)
 
-    -- v1.1 protection passes (AST-level):
     local density = ({fast=0, standard=2, strong=4, max=7})[preset] or 2
     if density > 0 then
         Junk.inject(ast, rng, density)
