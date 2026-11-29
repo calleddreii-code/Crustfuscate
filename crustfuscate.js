@@ -1,4 +1,4 @@
-/* Crustfuscate — JS port of the Lua obfuscator engine.
+/* Crustfuscate — JS port of the Lua obfuscator engine (fixed).
  * API:
  *   Crustfuscate.build(source, { target, preset, seed }) -> string (obfuscated Lua)
  *   Crustfuscate.version
@@ -54,7 +54,7 @@
   class Lexer {
     constructor(src) {
       this.src = src;
-      this.pos = 0;      // 0-based index
+      this.pos = 0;
       this.len = src.length;
       this.line = 1;
       this.tokens = [];
@@ -213,9 +213,10 @@
   };
   const UNARY_PRIORITY = 12;
   const STMT_END = new Set(["end","else","elseif","until","eof"]);
+  const MAX_EXPR_DEPTH = 500;
 
   class Parser {
-    constructor(tokens) { this.tokens = tokens; this.pos = 0; }
+    constructor(tokens) { this.tokens = tokens; this.pos = 0; this._depth = 0; }
     peek(off) { return this.tokens[this.pos + (off || 0)]; }
     next() { return this.tokens[this.pos++]; }
     check(type, value) {
@@ -437,27 +438,35 @@
 
     parseExpr(limit) {
       limit = limit || 0;
-      let e;
-      const t = this.peek();
-      if ((t.type === "op" && (t.value === "-" || t.value === "#" || t.value === "~")) ||
-          (t.type === "kw" && t.value === "not")) {
-        this.next();
-        e = { kind: "UnOp", op: t.value, e: this.parseExpr(UNARY_PRIORITY) };
-      } else {
-        e = this.parseSimpleExpr();
+      if (++this._depth > MAX_EXPR_DEPTH) {
+        this._depth--;
+        throw new Error("expression too deeply nested (max " + MAX_EXPR_DEPTH + ")");
       }
-      while (true) {
-        const op = this.peek();
-        let opv;
-        if (op.type === "op") opv = op.value;
-        else if (op.type === "kw" && (op.value === "and" || op.value === "or")) opv = op.value;
-        else break;
-        const prio = BP[opv];
-        if (!prio || prio[0] <= limit) break;
-        this.next();
-        e = { kind: "BinOp", op: opv, l: e, r: this.parseExpr(prio[1]) };
+      try {
+        let e;
+        const t = this.peek();
+        if ((t.type === "op" && (t.value === "-" || t.value === "#" || t.value === "~")) ||
+            (t.type === "kw" && t.value === "not")) {
+          this.next();
+          e = { kind: "UnOp", op: t.value, e: this.parseExpr(UNARY_PRIORITY) };
+        } else {
+          e = this.parseSimpleExpr();
+        }
+        while (true) {
+          const op = this.peek();
+          let opv;
+          if (op.type === "op") opv = op.value;
+          else if (op.type === "kw" && (op.value === "and" || op.value === "or")) opv = op.value;
+          else break;
+          const prio = BP[opv];
+          if (!prio || prio[0] <= limit) break;
+          this.next();
+          e = { kind: "BinOp", op: opv, l: e, r: this.parseExpr(prio[1]) };
+        }
+        return e;
+      } finally {
+        this._depth--;
       }
-      return e;
     }
 
     parseSimpleExpr() {
@@ -548,7 +557,7 @@
   }
 
   //=====================================================================
-  // SECTION 4: MACROS + RESERVED
+  // SECTION 4: MACRO REGISTRY + RESERVED CHECK
   //=====================================================================
   const RESERVED_PREFIX = "CFS";
   const MACRO_FUNCS = new Set([
@@ -608,39 +617,59 @@
 
   function isHex64(s) {
     if (typeof s !== "string") return false;
-    if (s.length === 66 && s.charAt(0) === "{" && s.charAt(s.length - 1) === "}") s = s.substring(1, s.length - 1);
+    if (s.length === 66 && s.charAt(0) === "{" && s.charAt(s.length - 1) === "}") {
+      s = s.substring(1, s.length - 1);
+    }
     return s.length === 64 && /^[0-9a-fA-F]+$/.test(s);
   }
 
+  const MAX_AST_DEPTH = 5000;
+
   function checkReserved(ast) {
+    let depth = 0;
     function walk(n) {
       if (!n || typeof n !== "object") return;
-      if (n.kind === "Name") {
-        const x = n.name;
-        if (x.startsWith(RESERVED_PREFIX) && !ALL_KNOWN.has(x)) {
-          throw new Error(`reserved identifier ${JSON.stringify(x)} (CFS prefix) used outside a known macro/attribute`);
-        }
+      if (++depth > MAX_AST_DEPTH) {
+        depth--;
+        throw new Error("AST too deeply nested (max " + MAX_AST_DEPTH + ")");
       }
-      if (n.kind === "CallExpr" && n.fn.kind === "Name") {
-        const f = n.fn.name;
-        if (MACRO_VALUES.has(f)) throw new Error(f + " is a boolean value, not a function; cannot call it");
-        if (f.startsWith(RESERVED_PREFIX) && !MACRO_FUNCS.has(f)) {
-          throw new Error("unknown CFS macro or attribute " + JSON.stringify(f));
-        }
-      }
-      for (const key in n) {
-        if (key === "kind") continue;
-        const v = n[key];
-        if (Array.isArray(v)) {
-          for (const x of v) {
-            if (x && typeof x === "object") {
-              if (x.kind) walk(x);
-              else if (x.cond) { walk(x.cond); if (x.body) for (const b of x.body) walk(b); }
-            }
+      try {
+        if (n.kind === "Name") {
+          const x = n.name;
+          if (x.startsWith(RESERVED_PREFIX) && !ALL_KNOWN.has(x)) {
+            throw new Error(`reserved identifier ${JSON.stringify(x)} (CFS prefix) used outside a known macro/attribute`);
           }
-        } else if (v && typeof v === "object" && v.kind) {
-          walk(v);
         }
+        if (n.kind === "CallExpr" && n.fn && n.fn.kind === "Name") {
+          const f = n.fn.name;
+          if (MACRO_VALUES.has(f)) {
+            throw new Error(f + " is a boolean value, not a function; cannot call it");
+          }
+          if (f.startsWith(RESERVED_PREFIX) && !MACRO_FUNCS.has(f)) {
+            throw new Error("unknown CFS macro or attribute " + JSON.stringify(f));
+          }
+        }
+        for (const key in n) {
+          if (key === "kind") continue;
+          const v = n[key];
+          if (Array.isArray(v)) {
+            for (const x of v) {
+              if (x && typeof x === "object") {
+                if (x.kind) walk(x);
+                else {
+                  if (x.cond) walk(x.cond);
+                  if (x.body) for (const b of x.body) walk(b);
+                  if (x.k) walk(x.k);
+                  if (x.v) walk(x.v);
+                }
+              }
+            }
+          } else if (v && typeof v === "object" && v.kind) {
+            walk(v);
+          }
+        }
+      } finally {
+        depth--;
       }
     }
     walk(ast);
@@ -683,6 +712,7 @@
 
   function injectJunk(ast, rng, density) {
     if (density <= 0) return ast;
+    let depth = 0;
 
     function processStmtList(list) {
       if (!Array.isArray(list) || list.length === 0) return;
@@ -694,41 +724,51 @@
       }
       list.length = 0;
       for (const s of out) list.push(s);
+      // Recurse only into original statements so we don't re-process injected junk.
+      for (const s of out) if (s !== list[out.indexOf(s)]) walk(s);
       for (const s of list) walk(s);
     }
 
     function walk(n) {
       if (!n || typeof n !== "object" || !n.kind) return;
-      const k = n.kind;
-      if (k === "If") {
-        for (const c of n.clauses) { walk(c.cond); processStmtList(c.body); }
-        if (n.orelse) processStmtList(n.orelse);
-      } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
-        if (n.cond) walk(n.cond);
-        if (n.from) walk(n.from);
-        if (n.to) walk(n.to);
-        if (n.step) walk(n.step);
-        if (n.exprs) for (const e of n.exprs) walk(e);
-        processStmtList(n.body);
-      } else if (k === "Do" || k === "Function") {
-        processStmtList(n.body);
-      } else if (k === "LocalFunction" || k === "FunctionDecl") {
-        if (n.func && n.func.body) processStmtList(n.func.body);
-      } else if (k === "Local" || k === "Assign" || k === "Return") {
-        if (n.exprs) for (const e of n.exprs) walk(e);
-        if (n.targets) for (const t of n.targets) walk(t);
-      } else if (k === "ExprStat") {
-        walk(n.expr);
-      } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
-        if (n.l) walk(n.l); if (n.r) walk(n.r); if (n.e) walk(n.e);
-      } else if (k === "Index") {
-        walk(n.obj); walk(n.key);
-      } else if (k === "CallExpr") {
-        walk(n.fn); for (const a of n.args) walk(a);
-      } else if (k === "MethodCall") {
-        walk(n.obj); for (const a of n.args) walk(a);
-      } else if (k === "Table") {
-        for (const f of n.fields) { if (f.k) walk(f.k); walk(f.v); }
+      if (++depth > MAX_AST_DEPTH) {
+        depth--;
+        throw new Error("AST too deeply nested (max " + MAX_AST_DEPTH + ")");
+      }
+      try {
+        const k = n.kind;
+        if (k === "If") {
+          for (const c of n.clauses) { walk(c.cond); processStmtList(c.body); }
+          if (n.orelse) processStmtList(n.orelse);
+        } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
+          if (n.cond) walk(n.cond);
+          if (n.from) walk(n.from);
+          if (n.to) walk(n.to);
+          if (n.step) walk(n.step);
+          if (n.exprs) for (const e of n.exprs) walk(e);
+          processStmtList(n.body);
+        } else if (k === "Do" || k === "Function") {
+          processStmtList(n.body);
+        } else if (k === "LocalFunction" || k === "FunctionDecl") {
+          if (n.func && n.func.body) processStmtList(n.func.body);
+        } else if (k === "Local" || k === "Assign" || k === "Return") {
+          if (n.exprs) for (const e of n.exprs) walk(e);
+          if (n.targets) for (const t of n.targets) walk(t);
+        } else if (k === "ExprStat") {
+          walk(n.expr);
+        } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
+          if (n.l) walk(n.l); if (n.r) walk(n.r); if (n.e) walk(n.e);
+        } else if (k === "Index") {
+          walk(n.obj); walk(n.key);
+        } else if (k === "CallExpr") {
+          walk(n.fn); for (const a of n.args) walk(a);
+        } else if (k === "MethodCall") {
+          walk(n.obj); for (const a of n.args) walk(a);
+        } else if (k === "Table") {
+          for (const f of n.fields) { if (f.k) walk(f.k); walk(f.v); }
+        }
+      } finally {
+        depth--;
       }
     }
 
@@ -799,6 +839,7 @@
   }
 
   function applyFlatten(ast, rng) {
+    let depth = 0;
     function processStmtList(list) {
       if (!Array.isArray(list) || list.length === 0) return;
       if (!list[0] || !list[0].kind) return;
@@ -812,36 +853,44 @@
     }
     function walk(n) {
       if (!n || typeof n !== "object" || !n.kind) return;
-      const k = n.kind;
-      if (k === "If") {
-        for (const c of n.clauses) { walk(c.cond); processStmtList(c.body); }
-        if (n.orelse) processStmtList(n.orelse);
-      } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
-        if (n.cond) walk(n.cond);
-        if (n.from) walk(n.from);
-        if (n.to) walk(n.to);
-        if (n.step) walk(n.step);
-        if (n.exprs) for (const e of n.exprs) walk(e);
-        processStmtList(n.body);
-      } else if (k === "Do" || k === "Function") {
-        processStmtList(n.body);
-      } else if (k === "LocalFunction" || k === "FunctionDecl") {
-        if (n.func && n.func.body) processStmtList(n.func.body);
-      } else if (k === "Local" || k === "Assign" || k === "Return") {
-        if (n.exprs) for (const e of n.exprs) walk(e);
-        if (n.targets) for (const t of n.targets) walk(t);
-      } else if (k === "ExprStat") {
-        walk(n.expr);
-      } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
-        if (n.l) walk(n.l); if (n.r) walk(n.r); if (n.e) walk(n.e);
-      } else if (k === "Index") {
-        walk(n.obj); walk(n.key);
-      } else if (k === "CallExpr") {
-        walk(n.fn); for (const a of n.args) walk(a);
-      } else if (k === "MethodCall") {
-        walk(n.obj); for (const a of n.args) walk(a);
-      } else if (k === "Table") {
-        for (const f of n.fields) { if (f.k) walk(f.k); walk(f.v); }
+      if (++depth > MAX_AST_DEPTH) {
+        depth--;
+        throw new Error("AST too deeply nested (max " + MAX_AST_DEPTH + ")");
+      }
+      try {
+        const k = n.kind;
+        if (k === "If") {
+          for (const c of n.clauses) { walk(c.cond); processStmtList(c.body); }
+          if (n.orelse) processStmtList(n.orelse);
+        } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
+          if (n.cond) walk(n.cond);
+          if (n.from) walk(n.from);
+          if (n.to) walk(n.to);
+          if (n.step) walk(n.step);
+          if (n.exprs) for (const e of n.exprs) walk(e);
+          processStmtList(n.body);
+        } else if (k === "Do" || k === "Function") {
+          processStmtList(n.body);
+        } else if (k === "LocalFunction" || k === "FunctionDecl") {
+          if (n.func && n.func.body) processStmtList(n.func.body);
+        } else if (k === "Local" || k === "Assign" || k === "Return") {
+          if (n.exprs) for (const e of n.exprs) walk(e);
+          if (n.targets) for (const t of n.targets) walk(t);
+        } else if (k === "ExprStat") {
+          walk(n.expr);
+        } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
+          if (n.l) walk(n.l); if (n.r) walk(n.r); if (n.e) walk(n.e);
+        } else if (k === "Index") {
+          walk(n.obj); walk(n.key);
+        } else if (k === "CallExpr") {
+          walk(n.fn); for (const a of n.args) walk(a);
+        } else if (k === "MethodCall") {
+          walk(n.obj); for (const a of n.args) walk(a);
+        } else if (k === "Table") {
+          for (const f of n.fields) { if (f.k) walk(f.k); walk(f.v); }
+        }
+      } finally {
+        depth--;
       }
     }
     if (ast.kind === "Chunk") processStmtList(ast.body);
@@ -868,7 +917,7 @@
   ];
 
   class Compiler {
-    constructor(rng) { this.rng = rng; this.functions = []; this.macroDepth = 0; }
+    constructor(rng) { this.rng = rng; this.functions = []; this.macroDepth = 0; this._depth = 0; }
 
     newFunc(params, isVararg) {
       const f = { params: params || [], isVararg: !!isVararg, regs: 0,
@@ -895,6 +944,17 @@
     emit(f, op, ...args) { f.code.push({ op, args }); return f.code.length; }
 
     compileFunction(ast) {
+      // FIX: handle the Chunk root node explicitly. Previously we assumed
+      // `ast.params` existed, which is only true for Function nodes.
+      if (ast.kind === "Chunk") {
+        const f = this.newFunc([], false);
+        f.regs = 0;
+        this.compileBlock(f, ast.body);
+        if (f.code.length === 0 || f.code[f.code.length - 1].op !== "RETURN") {
+          this.emit(f, "RETURN", 0, 0);
+        }
+        return this.functions.length - 1;
+      }
       const f = this.newFunc(ast.params, ast.isVararg);
       f.regs = ast.params.length;
       this.compileBlock(f, ast.body);
@@ -1071,102 +1131,110 @@
     }
 
     compileExpr(f, e) {
-      const k = e.kind;
-      if (k === "Nil") { const r = this.allocReg(f); this.emit(f, "LOADNIL", r); return r; }
-      if (k === "True") { const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, true); return r; }
-      if (k === "False") { const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, false); return r; }
-      if (k === "Number" || k === "String") {
-        const r = this.allocReg(f); this.emit(f, "LOADK", r, this.const(f, e.v)); return r;
+      if (++this._depth > MAX_AST_DEPTH) {
+        this._depth--;
+        throw new Error("expression too deeply nested (max " + MAX_AST_DEPTH + ")");
       }
-      if (k === "Name") {
-        if (e.name === "CFS_OBFUSCATED") {
-          const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, true); return r;
+      try {
+        const k = e.kind;
+        if (k === "Nil") { const r = this.allocReg(f); this.emit(f, "LOADNIL", r); return r; }
+        if (k === "True") { const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, true); return r; }
+        if (k === "False") { const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, false); return r; }
+        if (k === "Number" || k === "String") {
+          const r = this.allocReg(f); this.emit(f, "LOADK", r, this.const(f, e.v)); return r;
         }
-        const r = this.allocReg(f); this.emit(f, "GETGLOBAL", r, this.const(f, e.name)); return r;
-      }
-      if (k === "Paren") return this.compileExpr(f, e.e);
-      if (k === "Vararg") {
-        const r = this.allocReg(f); this.emit(f, "VARARG", r, 1); return r;
-      }
-      if (k === "UnOp") {
-        const er = this.compileExpr(f, e.e);
-        const r = this.allocReg(f);
-        const opmap = { "-": "UNM", "not": "NOT", "#": "LEN", "~": "BNOT" };
-        this.emit(f, opmap[e.op], r, er); return r;
-      }
-      if (k === "BinOp") {
-        if (e.op === "and" || e.op === "or") {
+        if (k === "Name") {
+          if (e.name === "CFS_OBFUSCATED") {
+            const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, true); return r;
+          }
+          const r = this.allocReg(f); this.emit(f, "GETGLOBAL", r, this.const(f, e.name)); return r;
+        }
+        if (k === "Paren") return this.compileExpr(f, e.e);
+        if (k === "Vararg") {
+          const r = this.allocReg(f); this.emit(f, "VARARG", r, 1); return r;
+        }
+        if (k === "UnOp") {
+          const er = this.compileExpr(f, e.e);
+          const r = this.allocReg(f);
+          const opmap = { "-": "UNM", "not": "NOT", "#": "LEN", "~": "BNOT" };
+          this.emit(f, opmap[e.op], r, er); return r;
+        }
+        if (k === "BinOp") {
+          if (e.op === "and" || e.op === "or") {
+            const lr = this.compileExpr(f, e.l);
+            const r = this.allocReg(f); this.emit(f, "MOVE", r, lr);
+            const skip = this.emit(f, e.op === "and" ? "JMPF" : "JMPT", lr, 0);
+            this.emit(f, "MOVE", r, this.compileExpr(f, e.r));
+            f.code[skip - 1].args[1] = f.code.length - skip;
+            return r;
+          }
+          const opmap = {
+            "+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV", "%": "MOD", "^": "POW",
+            "//": "IDIV", "..": "CONCAT",
+            "&": "BAND", "|": "BOR", "~": "BXOR", "<<": "SHL", ">>": "SHR",
+            "==": "EQ", "~=": "NE", "<": "LT", "<=": "LE", ">": "GT", ">=": "GE",
+          };
           const lr = this.compileExpr(f, e.l);
-          const r = this.allocReg(f); this.emit(f, "MOVE", r, lr);
-          const skip = this.emit(f, e.op === "and" ? "JMPF" : "JMPT", lr, 0);
-          this.emit(f, "MOVE", r, this.compileExpr(f, e.r));
-          f.code[skip - 1].args[1] = f.code.length - skip;
+          const rr = this.compileExpr(f, e.r);
+          const r = this.allocReg(f);
+          this.emit(f, opmap[e.op], r, lr, rr); return r;
+        }
+        if (k === "Index") {
+          const orr = this.compileExpr(f, e.obj);
+          const kr = this.compileExpr(f, e.key);
+          const r = this.allocReg(f);
+          if (f.stackalloc && f.stackalloc[orr]) this.emit(f, "TGET", r, orr, kr);
+          else this.emit(f, "GETTABLE", r, orr, kr);
           return r;
         }
-        const opmap = {
-          "+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV", "%": "MOD", "^": "POW",
-          "//": "IDIV", "..": "CONCAT",
-          "&": "BAND", "|": "BOR", "~": "BXOR", "<<": "SHL", ">>": "SHR",
-          "==": "EQ", "~=": "NE", "<": "LT", "<=": "LE", ">": "GT", ">=": "GE",
-        };
-        const lr = this.compileExpr(f, e.l);
-        const rr = this.compileExpr(f, e.r);
-        const r = this.allocReg(f);
-        this.emit(f, opmap[e.op], r, lr, rr); return r;
-      }
-      if (k === "Index") {
-        const orr = this.compileExpr(f, e.obj);
-        const kr = this.compileExpr(f, e.key);
-        const r = this.allocReg(f);
-        if (f.stackalloc && f.stackalloc[orr]) this.emit(f, "TGET", r, orr, kr);
-        else this.emit(f, "GETTABLE", r, orr, kr);
-        return r;
-      }
-      if (k === "Table") {
-        const r = this.allocReg(f); this.emit(f, "NEWTABLE", r);
-        let pos = 0;
-        for (const fld of e.fields) {
-          if (fld.ftype === "pos") {
-            pos++;
-            const vr = this.compileExpr(f, fld.v);
-            const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, pos));
-            this.emit(f, "SETTABLE", r, kr, vr);
-          } else if (fld.ftype === "named") {
-            const vr = this.compileExpr(f, fld.v);
-            const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, fld.k));
-            this.emit(f, "SETTABLE", r, kr, vr);
-          } else {
-            const kr = this.compileExpr(f, fld.k);
-            const vr = this.compileExpr(f, fld.v);
-            this.emit(f, "SETTABLE", r, kr, vr);
+        if (k === "Table") {
+          const r = this.allocReg(f); this.emit(f, "NEWTABLE", r);
+          let pos = 0;
+          for (const fld of e.fields) {
+            if (fld.ftype === "pos") {
+              pos++;
+              const vr = this.compileExpr(f, fld.v);
+              const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, pos));
+              this.emit(f, "SETTABLE", r, kr, vr);
+            } else if (fld.ftype === "named") {
+              const vr = this.compileExpr(f, fld.v);
+              const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, fld.k));
+              this.emit(f, "SETTABLE", r, kr, vr);
+            } else {
+              const kr = this.compileExpr(f, fld.k);
+              const vr = this.compileExpr(f, fld.v);
+              this.emit(f, "SETTABLE", r, kr, vr);
+            }
           }
+          return r;
         }
-        return r;
+        if (k === "CallExpr") {
+          const m = this.expandMacro(f, e);
+          if (m != null) return m;
+          const base = f.regs;
+          this.compileExpr(f, e.fn);
+          for (const a of e.args) this.compileExpr(f, a);
+          this.emit(f, "CALL", base, e.args.length, 1);
+          return base;
+        }
+        if (k === "MethodCall") {
+          const orr = this.compileExpr(f, e.obj);
+          const base = f.regs;
+          const selfr = this.allocReg(f); this.emit(f, "MOVE", selfr, orr);
+          const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, e.name));
+          const fnr = this.allocReg(f); this.emit(f, "GETTABLE", fnr, selfr, kr);
+          for (const a of e.args) this.compileExpr(f, a);
+          this.emit(f, "CALL", fnr, e.args.length + 1, 1);
+          return fnr;
+        }
+        if (k === "Function") {
+          const fi = this.compileFunction(e);
+          const r = this.allocReg(f); this.emit(f, "CLOSURE", r, fi); return r;
+        }
+        throw new Error("cannot compile expression kind: " + k);
+      } finally {
+        this._depth--;
       }
-      if (k === "CallExpr") {
-        const m = this.expandMacro(f, e);
-        if (m != null) return m;
-        const base = f.regs;
-        this.compileExpr(f, e.fn);
-        for (const a of e.args) this.compileExpr(f, a);
-        this.emit(f, "CALL", base, e.args.length, 1);
-        return base;
-      }
-      if (k === "MethodCall") {
-        const orr = this.compileExpr(f, e.obj);
-        const base = f.regs;
-        const selfr = this.allocReg(f); this.emit(f, "MOVE", selfr, orr);
-        const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, e.name));
-        const fnr = this.allocReg(f); this.emit(f, "GETTABLE", fnr, selfr, kr);
-        for (const a of e.args) this.compileExpr(f, a);
-        this.emit(f, "CALL", fnr, e.args.length + 1, 1);
-        return fnr;
-      }
-      if (k === "Function") {
-        const fi = this.compileFunction(e);
-        const r = this.allocReg(f); this.emit(f, "CLOSURE", r, fi); return r;
-      }
-      throw new Error("cannot compile expression kind: " + k);
     }
 
     expandMacro(f, e) {
@@ -1463,7 +1531,7 @@
   function encryptBlob(plain, rng) {
     const keyBytes = [];
     for (let i = 0; i < 16; i++) keyBytes.push(rng.byte());
-    const key = String.fromCharCode(...keyBytes);
+    const key = String.fromCharCode.apply(null, keyBytes);
     const sbox = makeSbox(rng);
     let data = xorBytesWithKey(plain, key);
     data = applySbox(sbox, data);
