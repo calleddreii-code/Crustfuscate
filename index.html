@@ -3,28 +3,32 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Crustfuscate v1.1 — Lua Obfuscator Engine</title>
+  <title>Crustfuscate</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@700;800&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js"></script>
   <style>
     :root {
-      --bg-deep: #120c08;
-      --bg-base: #1a110b;
-      --bg-surface: #231710;
-      --bg-elevated: #2e1f16;
-      --bg-input: #140d09;
+      --bg-deep: #071022;
+      --bg-base: #0b1730;
+      --bg-surface: #0f1e3d;
+      --bg-elevated: #152a52;
+      --bg-input: #061024;
 
-      --border-subtle: #3e2a1d;
-      --border-strong: #5e3e29;
+      --border-subtle: #1c3257;
+      --border-strong: #2a4a7a;
 
-      --text-primary: #fdf3e7;
-      --text-secondary: #d8bca2;
-      --text-muted: #9a7a60;
+      --text-primary: #eef4ff;
+      --text-secondary: #a8c0e6;
+      --text-muted: #6b85b3;
 
-      --orange-300: #fdba74;
-      --orange-400: #fb923c;
-      --orange-500: #f97316;
-      --orange-600: #ea580c;
-      --orange-700: #c2410c;
+      --blue-200: #bae6fd;
+      --blue-300: #7dd3fc;
+      --blue-400: #38bdf8;
+      --blue-500: #0ea5e9;
+      --blue-600: #0284c7;
+      --blue-700: #0369a1;
 
       --success: #84cc16;
       --danger: #ef4444;
@@ -41,8 +45,8 @@
       padding: 0;
       min-height: 100%;
       background:
-        radial-gradient(900px 520px at 12% -10%, rgba(234, 88, 12, 0.16), transparent 60%),
-        radial-gradient(700px 440px at 90% 0%, rgba(251, 146, 60, 0.09), transparent 55%),
+        radial-gradient(900px 520px at 12% -10%, rgba(14, 165, 233, 0.15), transparent 60%),
+        radial-gradient(700px 440px at 90% 0%, rgba(56, 189, 248, 0.08), transparent 55%),
         var(--bg-deep);
       color: var(--text-primary);
       font-family: var(--sans);
@@ -56,9 +60,9 @@
       border-radius: 999px;
       border: 2px solid var(--bg-input);
     }
-    ::-webkit-scrollbar-thumb:hover { background: var(--orange-600); }
+    ::-webkit-scrollbar-thumb:hover { background: var(--blue-600); }
 
-    a { color: var(--orange-400); text-decoration: none; }
+    a { color: var(--blue-400); text-decoration: none; }
     a:hover { text-decoration: underline; }
 
     .app {
@@ -71,7 +75,7 @@
       gap: 13px;
     }
 
-    /* Top Header */
+    /* Header */
     .topbar {
       display: flex;
       flex-wrap: wrap;
@@ -79,7 +83,7 @@
       justify-content: space-between;
       gap: 12px;
       padding: 12px 16px;
-      background: linear-gradient(180deg, rgba(46, 31, 22, 0.94), rgba(35, 23, 16, 0.94));
+      background: linear-gradient(180deg, rgba(21, 42, 82, 0.94), rgba(15, 30, 61, 0.94));
       border: 1px solid var(--border-subtle);
       border-radius: var(--radius);
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
@@ -94,45 +98,35 @@
     .brand-icon {
       width: 40px;
       height: 40px;
-      border-radius: 9px;
+      border-radius: 12px;
       display: grid;
       place-items: center;
-      background: linear-gradient(135deg, var(--orange-500), var(--orange-700));
-      box-shadow: 0 0 22px rgba(249, 115, 22, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+      background: linear-gradient(135deg, var(--blue-400), var(--blue-700));
+      box-shadow: 0 0 22px rgba(14, 165, 233, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.35);
       flex-shrink: 0;
     }
 
-    .brand-title {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
+    /* Cartoon-ish blue title */
     .brand-title h1 {
       margin: 0;
-      font-size: 1.25rem;
+      font-family: "Baloo 2", var(--sans);
+      font-size: 2rem;
       font-weight: 800;
-      letter-spacing: -0.02em;
-      background: linear-gradient(90deg, #fff6ec, var(--orange-400));
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-
-    .version-badge {
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      font-weight: 700;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: rgba(249, 115, 22, 0.16);
-      color: var(--orange-400);
-      border: 1px solid rgba(249, 115, 22, 0.4);
-    }
-
-    .brand-sub {
-      font-size: 0.78rem;
-      color: var(--text-muted);
-      margin-top: 2px;
+      letter-spacing: 0.5px;
+      color: var(--blue-200);
+      text-shadow:
+        -2px -2px 0 var(--blue-700),
+         2px -2px 0 var(--blue-700),
+        -2px  2px 0 var(--blue-700),
+         2px  2px 0 var(--blue-700),
+        -3px  0   0 var(--blue-700),
+         3px  0   0 var(--blue-700),
+         0   -3px 0 var(--blue-700),
+         0    3px 0 var(--blue-700),
+         0    6px 0 rgba(2, 132, 199, 0.7),
+         0    9px 14px rgba(0, 0, 0, 0.45);
+      transform: rotate(-1deg);
+      line-height: 1;
     }
 
     .header-actions {
@@ -142,7 +136,6 @@
       gap: 8px;
     }
 
-    /* Status Pill */
     .status-pill {
       display: inline-flex;
       align-items: center;
@@ -158,7 +151,7 @@
       transition: border-color 0.15s, background 0.15s;
     }
     .status-pill:hover {
-      border-color: var(--orange-500);
+      border-color: var(--blue-500);
       background: var(--bg-elevated);
     }
 
@@ -167,7 +160,7 @@
       height: 8px;
       border-radius: 50%;
       background: var(--warn);
-      box-shadow: 0 0 8px var(--orange-500);
+      box-shadow: 0 0 8px var(--blue-500);
       flex-shrink: 0;
     }
     .dot.connected { background: var(--success); box-shadow: 0 0 8px rgba(132, 204, 22, 0.75); }
@@ -193,8 +186,8 @@
       text-decoration: none;
     }
     .btn:hover:not(:disabled) {
-      border-color: var(--orange-400);
-      background: #3a271c;
+      border-color: var(--blue-400);
+      background: #1c3a6b;
       text-decoration: none;
     }
     .btn:disabled {
@@ -203,18 +196,18 @@
     }
 
     .btn-primary {
-      background: linear-gradient(135deg, var(--orange-500), var(--orange-600));
-      border-color: var(--orange-400);
-      color: #fffaf5;
+      background: linear-gradient(135deg, var(--blue-500), var(--blue-600));
+      border-color: var(--blue-400);
+      color: #f0f9ff;
       font-weight: 700;
       padding: 9px 18px;
-      box-shadow: 0 4px 18px rgba(234, 88, 12, 0.35);
+      box-shadow: 0 4px 18px rgba(2, 132, 199, 0.35);
     }
     .btn-primary:hover:not(:disabled) {
-      background: linear-gradient(135deg, var(--orange-400), var(--orange-500));
-      border-color: var(--orange-300);
+      background: linear-gradient(135deg, var(--blue-400), var(--blue-500));
+      border-color: var(--blue-300);
       transform: translateY(-1px);
-      box-shadow: 0 6px 22px rgba(249, 115, 22, 0.45);
+      box-shadow: 0 6px 22px rgba(14, 165, 233, 0.45);
     }
 
     .btn-sm {
@@ -223,7 +216,7 @@
       border-radius: 6px;
     }
 
-    /* Controls Bar */
+    /* Controls */
     .controls {
       display: flex;
       flex-wrap: wrap;
@@ -270,8 +263,8 @@
     }
 
     select:focus, input:focus {
-      border-color: var(--orange-500);
-      box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.18);
+      border-color: var(--blue-500);
+      box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.2);
     }
 
     .seed-wrap {
@@ -284,18 +277,7 @@
       font-family: var(--mono);
     }
 
-    .preset-info {
-      font-size: 0.78rem;
-      color: var(--text-secondary);
-      padding: 7px 12px;
-      background: rgba(20, 13, 9, 0.75);
-      border: 1px solid var(--border-subtle);
-      border-radius: 7px;
-      line-height: 1.35;
-    }
-    .preset-info strong { color: var(--orange-400); }
-
-    /* Error / Alert Bar */
+    /* Alert */
     .alert-error {
       display: none;
       padding: 10px 14px;
@@ -310,7 +292,7 @@
     }
     .alert-error.visible { display: block; }
 
-    /* Workbench Split */
+    /* Workbench */
     .workbench {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -350,7 +332,6 @@
       gap: 8px;
       font-size: 0.84rem;
       font-weight: 700;
-      color: var(--text-primary);
     }
 
     .pane-tag {
@@ -358,9 +339,9 @@
       font-size: 0.7rem;
       padding: 2px 7px;
       border-radius: 5px;
-      background: rgba(249, 115, 22, 0.14);
-      color: var(--orange-400);
-      border: 1px solid rgba(249, 115, 22, 0.3);
+      background: rgba(14, 165, 233, 0.14);
+      color: var(--blue-300);
+      border: 1px solid rgba(14, 165, 233, 0.3);
     }
 
     .pane-actions {
@@ -370,25 +351,15 @@
       flex-wrap: wrap;
     }
 
-    /* Macro Bar */
+    /* Macro chips */
     .macro-bar {
       display: flex;
       align-items: center;
       gap: 6px;
       padding: 7px 10px;
-      background: rgba(20, 13, 9, 0.7);
+      background: rgba(6, 16, 36, 0.7);
       border-bottom: 1px solid var(--border-subtle);
       overflow-x: auto;
-    }
-
-    .macro-label {
-      font-size: 0.69rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--text-muted);
-      flex-shrink: 0;
-      margin-right: 2px;
     }
 
     .macro-chip {
@@ -398,18 +369,18 @@
       border-radius: 5px;
       background: var(--bg-elevated);
       border: 1px solid var(--border-subtle);
-      color: var(--orange-300);
+      color: var(--blue-200);
       cursor: pointer;
       white-space: nowrap;
       transition: all 0.14s ease;
     }
     .macro-chip:hover {
-      background: rgba(249, 115, 22, 0.18);
-      border-color: var(--orange-500);
+      background: rgba(14, 165, 233, 0.18);
+      border-color: var(--blue-500);
       color: #fff;
     }
 
-    /* Code Editors */
+    /* Editors */
     .editor-wrap {
       position: relative;
       flex: 1;
@@ -436,7 +407,7 @@
     }
 
     textarea.code-editor::placeholder {
-      color: #6b5240;
+      color: #3d5477;
     }
 
     .pane-footer {
@@ -446,7 +417,7 @@
       justify-content: space-between;
       gap: 8px;
       padding: 7px 12px;
-      background: rgba(20, 13, 9, 0.85);
+      background: rgba(6, 16, 36, 0.85);
       border-top: 1px solid var(--border-subtle);
       font-family: var(--mono);
       font-size: 0.74rem;
@@ -454,11 +425,11 @@
     }
 
     .stat-highlight {
-      color: var(--orange-400);
+      color: var(--blue-400);
       font-weight: 700;
     }
 
-    /* Sandbox Console Drawer */
+    /* Console */
     .console-panel {
       display: none;
       flex-direction: column;
@@ -488,7 +459,7 @@
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(10, 6, 4, 0.78);
+      background: rgba(4, 10, 22, 0.78);
       backdrop-filter: blur(4px);
       z-index: 50;
       align-items: center;
@@ -547,9 +518,9 @@
       text-align: center;
     }
     .mode-tab.active {
-      background: rgba(249, 115, 22, 0.16);
-      border-color: var(--orange-500);
-      color: var(--orange-300);
+      background: rgba(14, 165, 233, 0.16);
+      border-color: var(--blue-500);
+      color: var(--blue-300);
     }
 
     .hint {
@@ -563,7 +534,7 @@
       bottom: 20px;
       right: 20px;
       background: var(--bg-elevated);
-      border: 1px solid var(--orange-500);
+      border: 1px solid var(--blue-500);
       color: var(--text-primary);
       padding: 10px 15px;
       border-radius: 8px;
@@ -582,47 +553,29 @@
     }
 
     .hidden-input { display: none; }
-
-    footer {
-      text-align: center;
-      font-size: 0.75rem;
-      color: var(--text-muted);
-      padding-top: 2px;
-    }
   </style>
 </head>
 <body>
   <div class="app">
-    <!-- Header -->
     <header class="topbar">
       <div class="brand">
         <div class="brand-icon" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff7ed" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f0f9ff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
             <path d="M12 22V12"/>
             <path d="M21 7l-9 5-9-5"/>
           </svg>
         </div>
-        <div>
-          <div class="brand-title">
-            <h1>Crustfuscate</h1>
-            <span class="version-badge" id="versionBadge">v1.1</span>
-          </div>
-          <div class="brand-sub">Lua Virtualizer · AST Junk &amp; Flattening · Encrypted Bytecode &amp; Integrity</div>
+        <div class="brand-title">
+          <h1>Crustfuscate</h1>
         </div>
       </div>
 
       <div class="header-actions">
-        <button class="status-pill" id="engineStatusBtn" title="Configure engine connection">
+        <button class="status-pill" id="engineStatusBtn" title="Engine connection">
           <span class="dot" id="statusDot"></span>
-          <span id="statusText">Connecting to crustfuscate.lua…</span>
+          <span id="statusText">Loading engine…</span>
         </button>
-
-        <a class="btn btn-sm"
-           href="https://github.com/calleddreii-code/Crustfuscate"
-           target="_blank" rel="noopener noreferrer">
-          GitHub Repo
-        </a>
 
         <button class="btn btn-primary" id="obfuscateBtn" disabled>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
@@ -633,74 +586,65 @@
       </div>
     </header>
 
-    <!-- Controls Bar -->
     <section class="controls">
       <div class="control-group">
         <div class="field">
           <label for="targetSelect">Target</label>
           <select id="targetSelect">
-            <option value="lua51" selected>Lua 5.1 / LuaJIT (lua51)</option>
-            <option value="lua54">Lua 5.4 (lua54)</option>
-            <option value="luau">Luau (luau)</option>
+            <option value="lua51" selected>Lua 5.1</option>
+            <option value="lua54">Lua 5.4</option>
+            <option value="luau">Luau</option>
           </select>
         </div>
 
         <div class="field">
           <label for="presetSelect">Preset</label>
           <select id="presetSelect">
-            <option value="fast">fast — Minimal, smallest output</option>
-            <option value="standard" selected>standard — Junk (2) + Flattening</option>
-            <option value="strong">strong — Junk (4) + Flattening</option>
-            <option value="max">max — Max Junk (7) + Flattening</option>
+            <option value="fast">fast</option>
+            <option value="standard" selected>standard</option>
+            <option value="strong">strong</option>
+            <option value="max">max</option>
           </select>
         </div>
 
         <div class="field">
-          <label for="seedInput">Seed (optional)</label>
+          <label for="seedInput">Seed</label>
           <div class="seed-wrap">
             <input type="number" id="seedInput" placeholder="random" min="1" step="1" />
-            <button class="btn btn-sm" id="randomSeedBtn" title="Generate random seed">Dice</button>
-            <button class="btn btn-sm" id="clearSeedBtn" title="Use time-based random seed">Auto</button>
+            <button class="btn btn-sm" id="randomSeedBtn" title="Random seed">🎲</button>
+            <button class="btn btn-sm" id="clearSeedBtn" title="Clear seed">✕</button>
           </div>
         </div>
       </div>
-
-      <div class="preset-info" id="presetInfo">
-        <strong>standard:</strong> Injects dead vars &amp; fake loops (density 2) + control-flow state-machine flattening + shuffled opcode VM &amp; integrity check.
-      </div>
     </section>
 
-    <!-- Error Bar -->
     <div class="alert-error" id="errorBox" role="alert"></div>
 
-    <!-- Main Workbench -->
     <main class="workbench">
-      <!-- Input Pane -->
       <section class="pane">
         <div class="pane-header">
           <div class="pane-title">
-            <span>Input Lua Source</span>
-            <span class="pane-tag">plain.lua</span>
+            <span>Source</span>
+            <span class="pane-tag">.lua</span>
           </div>
           <div class="pane-actions">
-            <button class="btn btn-sm" id="loadSampleBtn">Load Sample</button>
-            <button class="btn btn-sm" id="uploadSourceBtn">Upload .lua</button>
+            <button class="btn btn-sm" id="loadSampleBtn">Sample</button>
+            <button class="btn btn-sm" id="uploadSourceBtn">Upload</button>
             <button class="btn btn-sm" id="clearInputBtn">Clear</button>
             <input type="file" id="sourceFileInput" class="hidden-input" accept=".lua,.luau,.txt" />
           </div>
         </div>
 
-        <div class="macro-bar" title="Click a reserved CFS_* macro to insert at cursor">
-          <span class="macro-label">CFS Macros:</span>
-          <button class="macro-chip" data-snippet='CFS_ENCSTR("secret_token")' title="Encrypts a compile-time constant string">CFS_ENCSTR</button>
-          <button class="macro-chip" data-snippet='CFS_ENCNUM(1337)' title="Encrypts a compile-time constant number">CFS_ENCNUM</button>
-          <button class="macro-chip" data-snippet='CFS_ENCBUF("payload")' title="Encrypts a constant string buffer">CFS_ENCBUF</button>
-          <button class="macro-chip" data-snippet='CFS_REWRITE(x + 1, { preset = "standard" })' title="Marks expression for MORPH rewrite">CFS_REWRITE</button>
-          <button class="macro-chip" data-snippet='CFS_STACKALLOC(16)' title="Allocates a VM stack table">CFS_STACKALLOC</button>
-          <button class="macro-chip" data-snippet='CFS_NO_VIRTUALIZE(function() return 1 end)' title="Marks function literal native">CFS_NO_VIRTUALIZE</button>
+        <div class="macro-bar">
+          <button class="macro-chip" data-snippet='CFS_ENCSTR("secret_token")' title="Encrypt a constant string">CFS_ENCSTR</button>
+          <button class="macro-chip" data-snippet='CFS_ENCNUM(1337)' title="Encrypt a constant number">CFS_ENCNUM</button>
+          <button class="macro-chip" data-snippet='CFS_ENCBUF("payload")' title="Encrypt a constant buffer">CFS_ENCBUF</button>
+          <button class="macro-chip" data-snippet='CFS_REWRITE(x + 1, { preset = "standard" })' title="Mark expression for MORPH rewrite">CFS_REWRITE</button>
+          <button class="macro-chip" data-snippet='CFS_STACKALLOC(16)' title="Allocate a VM stack table">CFS_STACKALLOC</button>
+          <button class="macro-chip" data-snippet='CFS_NO_VIRTUALIZE(function() return 1 end)' title="Mark function literal native">CFS_NO_VIRTUALIZE</button>
           <button class="macro-chip" data-snippet='CFS_PRECHECK(function() return 42 end, 42)' title="Runtime precheck assertion">CFS_PRECHECK</button>
-          <button class="macro-chip" data-snippet='CFS_OBFUSCATED' title="Compile-time boolean true when obfuscated">CFS_OBFUSCATED</button>
-          <button class="macro-chip" data-snippet='CFS_CRASH()' title="Triggers VM tamper crash">CFS_CRASH</button>
+          <button class="macro-chip" data-snippet='CFS_OBFUSCATED' title="True when obfuscated">CFS_OBFUSCATED</button>
+          <button class="macro-chip" data-snippet='CFS_CRASH()' title="Trigger VM tamper crash">CFS_CRASH</button>
         </div>
 
         <div class="editor-wrap">
@@ -708,27 +652,26 @@
             id="inputCode"
             class="code-editor"
             spellcheck="false"
-            placeholder="-- Paste your Lua / Luau script here (Ctrl+Enter to obfuscate)..."
+            placeholder="-- Paste your Lua here (Ctrl+Enter to obfuscate)"
           ></textarea>
         </div>
 
         <div class="pane-footer">
-          <span id="inputStats">0 bytes · 0 lines</span>
-          <span>Shortcut: <span class="stat-highlight">Ctrl / Cmd + Enter</span></span>
+          <span id="inputStats">0 B · 0 lines</span>
+          <span><span class="stat-highlight">Ctrl</span>+<span class="stat-highlight">Enter</span></span>
         </div>
       </section>
 
-      <!-- Output Pane -->
       <section class="pane">
         <div class="pane-header">
           <div class="pane-title">
-            <span>Obfuscated Output</span>
-            <span class="pane-tag">out.lua</span>
+            <span>Output</span>
+            <span class="pane-tag">.lua</span>
           </div>
           <div class="pane-actions">
-            <button class="btn btn-sm" id="testRunBtn" disabled title="Test run obfuscated output inside a sandboxed browser Lua VM">Test Run</button>
+            <button class="btn btn-sm" id="testRunBtn" disabled title="Run in sandbox">Test</button>
             <button class="btn btn-sm" id="copyOutputBtn" disabled>Copy</button>
-            <button class="btn btn-sm" id="downloadOutputBtn" disabled>Download .lua</button>
+            <button class="btn btn-sm" id="downloadOutputBtn" disabled>Download</button>
           </div>
         </div>
 
@@ -738,23 +681,22 @@
             class="code-editor"
             readonly
             spellcheck="false"
-            placeholder="-- Obfuscated VM loader will appear here..."
+            placeholder="-- Output will appear here"
           ></textarea>
         </div>
 
         <div class="pane-footer">
-          <span id="outputStats">0 bytes · 0 lines</span>
-          <span id="buildMetrics">Ready</span>
+          <span id="outputStats">0 B · 0 lines</span>
+          <span id="buildMetrics"></span>
         </div>
       </section>
     </main>
 
-    <!-- Sandbox Output Console -->
     <section class="console-panel" id="consolePanel">
       <div class="pane-header">
         <div class="pane-title">
-          <span>Sandbox Execution Output</span>
-          <span class="pane-tag">Fengari Lua 5.3</span>
+          <span>Sandbox</span>
+          <span class="pane-tag">Lua 5.3</span>
         </div>
         <div class="pane-actions">
           <button class="btn btn-sm" id="closeConsoleBtn">Close</button>
@@ -762,25 +704,18 @@
       </div>
       <div class="console-body" id="consoleBody"></div>
     </section>
-
-    <footer>
-      Crustfuscate v1.1 · Client-side engine powered by
-      <a href="https://github.com/calleddreii-code/Crustfuscate/blob/main/src/crustfuscate.lua" target="_blank" rel="noopener noreferrer">src/crustfuscate.lua</a>
-      via Fengari
-    </footer>
   </div>
 
-  <!-- Engine Connection Modal -->
   <div class="modal-backdrop" id="engineModal" aria-hidden="true">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <div class="modal-head">
-        <h2 id="modalTitle">Engine Connection</h2>
+        <h2 id="modalTitle">Engine</h2>
         <button class="btn btn-sm" id="closeModalBtn">Close</button>
       </div>
       <div class="modal-body">
         <div class="mode-tabs">
-          <button class="mode-tab active" data-mode="browser">Browser VM (Fengari)</button>
-          <button class="mode-tab" data-mode="api">Backend HTTP API</button>
+          <button class="mode-tab active" data-mode="browser">Browser VM</button>
+          <button class="mode-tab" data-mode="api">HTTP API</button>
         </div>
 
         <div id="browserModeSettings">
@@ -789,26 +724,18 @@
             <input type="text" id="engineUrlInput" value="../../src/crustfuscate.lua" />
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
-            <button class="btn btn-sm" id="fetchRepoRelBtn">Reload ../../src/crustfuscate.lua</button>
-            <button class="btn btn-sm" id="fetchGithubRawBtn">Load from GitHub Raw</button>
-            <button class="btn btn-sm" id="pickLocalEngineBtn">Load Local File…</button>
+            <button class="btn btn-sm" id="fetchRepoRelBtn">Reload</button>
+            <button class="btn btn-sm" id="pickLocalEngineBtn">Load file…</button>
             <input type="file" id="engineFileInput" class="hidden-input" accept=".lua,.txt" />
           </div>
-          <p class="hint" style="margin-top:10px;">
-            In Browser VM mode, <code>src/crustfuscate.lua</code> runs locally inside your browser using Fengari.
-            If relative fetch fails (e.g. opened via <code>file://</code>), it automatically falls back to GitHub Raw.
-          </p>
         </div>
 
         <div id="apiModeSettings" style="display:none;">
           <div class="field">
-            <label for="apiUrlInput">Obfuscate Endpoint (POST JSON)</label>
+            <label for="apiUrlInput">Endpoint</label>
             <input type="text" id="apiUrlInput" value="http://localhost:8080/api/obfuscate" />
           </div>
-          <p class="hint" style="margin-top:10px;">
-            Sends <code>{ source, target, preset, seed }</code> as JSON and expects <code>{ output }</code> (or plain text).
-          </p>
-          <button class="btn btn-primary btn-sm" id="saveApiModeBtn" style="margin-top:6px;">Use API Mode</button>
+          <button class="btn btn-primary btn-sm" id="saveApiModeBtn" style="margin-top:10px;">Use API</button>
         </div>
       </div>
     </div>
@@ -818,22 +745,12 @@
 
   <script>
     (function () {
-      const GITHUB_RAW_URL =
-        "https://raw.githubusercontent.com/calleddreii-code/Crustfuscate/main/src/crustfuscate.lua";
       const CANDIDATE_URLS = [
         "../../src/crustfuscate.lua",
-        "./crustfuscate.lua",
-        GITHUB_RAW_URL
+        "./crustfuscate.lua"
       ];
 
-      const PRESET_DESCRIPTIONS = {
-        fast: "<strong>fast:</strong> Minimal protection & smallest output (junk density 0, no flattening).",
-        standard: "<strong>standard:</strong> Dead-code junk (density 2) + control-flow flattening + shuffled opcode VM.",
-        strong: "<strong>strong:</strong> Heavier junk injection (density 4) + control-flow flattening + integrity verification.",
-        max: "<strong>max:</strong> Maximum junk density (7) + control-flow flattening + full bytecode encryption."
-      };
-
-      const SAMPLE_SCRIPT = `-- Crustfuscate v1.1 Sample Script
+      const SAMPLE_SCRIPT = `-- Crustfuscate sample
 local secret = CFS_ENCSTR("Hello from Crustfuscate!")
 local magic  = CFS_ENCNUM(42)
 
@@ -851,16 +768,13 @@ for i = 1, 3 do
 end
 print("Total:", total)`;
 
-      // DOM elements
       const el = {
-        versionBadge: document.getElementById("versionBadge"),
         statusDot: document.getElementById("statusDot"),
         statusText: document.getElementById("statusText"),
         engineStatusBtn: document.getElementById("engineStatusBtn"),
         obfuscateBtn: document.getElementById("obfuscateBtn"),
         targetSelect: document.getElementById("targetSelect"),
         presetSelect: document.getElementById("presetSelect"),
-        presetInfo: document.getElementById("presetInfo"),
         seedInput: document.getElementById("seedInput"),
         randomSeedBtn: document.getElementById("randomSeedBtn"),
         clearSeedBtn: document.getElementById("clearSeedBtn"),
@@ -884,7 +798,6 @@ print("Total:", total)`;
         closeModalBtn: document.getElementById("closeModalBtn"),
         engineUrlInput: document.getElementById("engineUrlInput"),
         fetchRepoRelBtn: document.getElementById("fetchRepoRelBtn"),
-        fetchGithubRawBtn: document.getElementById("fetchGithubRawBtn"),
         pickLocalEngineBtn: document.getElementById("pickLocalEngineBtn"),
         engineFileInput: document.getElementById("engineFileInput"),
         apiUrlInput: document.getElementById("apiUrlInput"),
@@ -895,10 +808,9 @@ print("Total:", total)`;
       };
 
       const state = {
-        mode: "browser", // "browser" | "api"
+        mode: "browser",
         luaState: null,
         engineReady: false,
-        engineSourceLabel: "",
         apiUrl: "http://localhost:8080/api/obfuscate"
       };
 
@@ -906,7 +818,7 @@ print("Total:", total)`;
         el.toast.textContent = msg;
         el.toast.classList.add("show");
         clearTimeout(showToast._t);
-        showToast._t = setTimeout(() => el.toast.classList.remove("show"), 2300);
+        showToast._t = setTimeout(() => el.toast.classList.remove("show"), 2200);
       }
 
       function setStatus(kind, text) {
@@ -945,17 +857,15 @@ print("Total:", total)`;
         el.testRunBtn.disabled = !hasOut || typeof window.fengari === "undefined";
       }
 
-      // --- Fengari Lua Bridge ---
       function initEngineFromSource(luaCode, sourceLabel) {
         if (typeof window.fengari === "undefined") {
-          throw new Error("Fengari Web VM failed to load from CDN. Check internet connection or switch to Backend API mode.");
+          throw new Error("Fengari failed to load");
         }
         const { lua, lauxlib, lualib, to_luastring, to_jsstring } = window.fengari;
 
         const L = lauxlib.luaL_newstate();
         lualib.luaL_openlibs(L);
 
-        // Ensure CLI auto-run at bottom of crustfuscate.lua does NOT trigger
         lua.lua_pushnil(L);
         lua.lua_setglobal(L, to_luastring("arg"));
 
@@ -966,26 +876,22 @@ print("Total:", total)`;
           to_luastring("crustfuscate.lua")
         );
         if (status !== 0) {
-          const err = to_jsstring(lua.lua_tostring(L, -1));
-          throw new Error("Engine parse error: " + err);
+          throw new Error("Parse: " + to_jsstring(lua.lua_tostring(L, -1)));
         }
         if (lua.lua_pcall(L, 0, 1, 0) !== 0) {
-          const err = to_jsstring(lua.lua_tostring(L, -1));
-          throw new Error("Engine init error: " + err);
+          throw new Error("Init: " + to_jsstring(lua.lua_tostring(L, -1)));
         }
 
         lua.lua_setglobal(L, to_luastring("__CrustfuscateEngine"));
 
-        // Read Crustfuscate.version
         const verCheck = `
           if type(__CrustfuscateEngine) ~= "table" or type(__CrustfuscateEngine.build) ~= "function" then
-            error("Loaded Lua file did not return a Crustfuscate engine table with .build()")
+            error("loaded file is not a Crustfuscate engine")
           end
-          return tostring(__CrustfuscateEngine.version or "1.1")
+          return tostring(__CrustfuscateEngine.version or "?")
         `;
         if (lauxlib.luaL_loadstring(L, to_luastring(verCheck)) !== 0 || lua.lua_pcall(L, 0, 1, 0) !== 0) {
-          const err = to_jsstring(lua.lua_tostring(L, -1));
-          throw new Error(err);
+          throw new Error(to_jsstring(lua.lua_tostring(L, -1)));
         }
         const version = to_jsstring(lua.lua_tostring(L, -1));
         lua.lua_pop(L, 1);
@@ -993,28 +899,26 @@ print("Total:", total)`;
         state.luaState = L;
         state.engineReady = true;
         state.mode = "browser";
-        state.engineSourceLabel = sourceLabel;
 
-        el.versionBadge.textContent = "v" + version;
         el.obfuscateBtn.disabled = false;
-        setStatus("connected", `Engine v${version} · ${sourceLabel}`);
+        setStatus("connected", `v${version} · ${sourceLabel}`);
         showError("");
       }
 
       async function loadEngineFromUrl(url) {
         const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const code = await res.text();
-        initEngineFromSource(code, url.startsWith("http") ? "GitHub Raw" : url);
+        initEngineFromSource(code, url);
       }
 
       async function autoConnectEngine() {
-        setStatus("", "Loading src/crustfuscate.lua…");
+        setStatus("", "Loading engine…");
         el.obfuscateBtn.disabled = true;
 
         if (typeof window.fengari === "undefined") {
-          setStatus("error", "Fengari unavailable (offline?)");
-          showError("Could not load Fengari VM from jsDelivr CDN. Use Backend API mode or check your connection.");
+          setStatus("error", "Fengari unavailable");
+          showError("Fengari failed to load from CDN.");
           return;
         }
 
@@ -1029,12 +933,8 @@ print("Total:", total)`;
           }
         }
 
-        setStatus("error", "Engine not loaded (click to configure)");
-        showError(
-          "Could not auto-load crustfuscate.lua:\n" +
-          errors.join("\n") +
-          "\n\nClick the status pill in the top bar to load a local crustfuscate.lua or switch to API mode."
-        );
+        setStatus("error", "Engine not loaded");
+        showError("Could not load crustfuscate.lua:\n" + errors.join("\n"));
       }
 
       function runBrowserObfuscate(source, target, preset, seed) {
@@ -1043,13 +943,10 @@ print("Total:", total)`;
 
         lua.lua_pushstring(L, to_luastring(source));
         lua.lua_setglobal(L, to_luastring("__CF_SRC"));
-
         lua.lua_pushstring(L, to_luastring(target));
         lua.lua_setglobal(L, to_luastring("__CF_TARGET"));
-
         lua.lua_pushstring(L, to_luastring(preset));
         lua.lua_setglobal(L, to_luastring("__CF_PRESET"));
-
         if (seed !== null && seed !== undefined && !Number.isNaN(seed)) {
           lua.lua_pushinteger(L, seed);
         } else {
@@ -1083,9 +980,7 @@ print("Total:", total)`;
         const resultStr = to_jsstring(lua.lua_tostring(L, -1));
         lua.lua_pop(L, 1);
 
-        if (!ok) {
-          throw new Error(resultStr);
-        }
+        if (!ok) throw new Error(resultStr);
         return resultStr;
       }
 
@@ -1096,9 +991,7 @@ print("Total:", total)`;
           body: JSON.stringify({ source, target, preset, seed })
         });
         const text = await res.text();
-        if (!res.ok) {
-          throw new Error(`API HTTP ${res.status}: ${text}`);
-        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${text}`);
         try {
           const data = JSON.parse(text);
           if (data.error) throw new Error(data.error);
@@ -1112,14 +1005,14 @@ print("Total:", total)`;
       async function handleObfuscate() {
         const source = el.inputCode.value;
         if (!source.trim()) {
-          showError("Input Lua source is empty.");
+          showError("Source is empty.");
           return;
         }
 
         showError("");
         el.obfuscateBtn.disabled = true;
         const originalBtnHtml = el.obfuscateBtn.innerHTML;
-        el.obfuscateBtn.textContent = "Obfuscating…";
+        el.obfuscateBtn.textContent = "Working…";
 
         const target = el.targetSelect.value;
         const preset = el.presetSelect.value;
@@ -1130,7 +1023,7 @@ print("Total:", total)`;
         try {
           let out;
           if (state.mode === "browser") {
-            if (!state.engineReady) throw new Error("Engine is not loaded.");
+            if (!state.engineReady) throw new Error("Engine not loaded.");
             out = runBrowserObfuscate(source, target, preset, seed);
           } else {
             out = await runApiObfuscate(source, target, preset, seed);
@@ -1142,9 +1035,9 @@ print("Total:", total)`;
           const outBytes = new Blob([out]).size;
           const ratio = (outBytes / inBytes).toFixed(2);
           el.buildMetrics.innerHTML =
-            `Built in <span class="stat-highlight">${dt} ms</span> · <span class="stat-highlight">${ratio}x</span> size`;
+            `<span class="stat-highlight">${dt} ms</span> · <span class="stat-highlight">${ratio}x</span>`;
           updateStats();
-          showToast("Obfuscation complete");
+          showToast("Done");
         } catch (err) {
           showError(err.message || String(err));
         } finally {
@@ -1153,7 +1046,6 @@ print("Total:", total)`;
         }
       }
 
-      // --- Sandbox Test Run ---
       function handleTestRun() {
         const code = el.outputCode.value;
         if (!code || typeof window.fengari === "undefined") return;
@@ -1172,7 +1064,7 @@ print("Total:", total)`;
             local t = {}
             local n = select("#", ...)
             for i = 1, n do t[i] = tostring(select(i, ...)) end
-            __logs[#__logs + 1] = table.concat(t, "\t")
+            __logs[#__logs + 1] = table.concat(t, "\\t")
           end
           local fn, lerr = load(__CF_RUN_CODE, "out.lua")
           if not fn then
@@ -1183,13 +1075,13 @@ print("Total:", total)`;
             __SB_OK = ok
             if not ok then
               if #__logs > 0 then
-                __SB_MSG = table.concat(__logs, "\n") .. "\nRuntime Error: " .. tostring(res)
+                __SB_MSG = table.concat(__logs, "\\n") .. "\\nRuntime Error: " .. tostring(res)
               else
                 __SB_MSG = "Runtime Error: " .. tostring(res)
               end
             else
               if res ~= nil then __logs[#__logs + 1] = "[return] " .. tostring(res) end
-              __SB_MSG = (#__logs > 0) and table.concat(__logs, "\n") or "(executed cleanly with no output)"
+              __SB_MSG = (#__logs > 0) and table.concat(__logs, "\\n") or "(no output)"
             end
           end
         `;
@@ -1210,11 +1102,7 @@ print("Total:", total)`;
         el.consolePanel.classList.add("visible");
       }
 
-      // --- UI Events ---
       el.inputCode.addEventListener("input", updateStats);
-      el.presetSelect.addEventListener("change", () => {
-        el.presetInfo.innerHTML = PRESET_DESCRIPTIONS[el.presetSelect.value] || "";
-      });
 
       el.randomSeedBtn.addEventListener("click", () => {
         el.seedInput.value = Math.floor(Math.random() * 2147483646) + 1;
@@ -1229,7 +1117,6 @@ print("Total:", total)`;
           e.preventDefault();
           if (!el.obfuscateBtn.disabled) handleObfuscate();
         }
-        // Tab key inserts 2 spaces
         if (e.key === "Tab") {
           e.preventDefault();
           const start = el.inputCode.selectionStart;
@@ -1239,7 +1126,6 @@ print("Total:", total)`;
         }
       });
 
-      // Macro insertion chips
       document.querySelectorAll(".macro-chip").forEach((chip) => {
         chip.addEventListener("click", () => {
           const snippet = chip.getAttribute("data-snippet") || "";
@@ -1254,7 +1140,7 @@ print("Total:", total)`;
       el.loadSampleBtn.addEventListener("click", () => {
         el.inputCode.value = SAMPLE_SCRIPT;
         updateStats();
-        showToast("Sample script loaded");
+        showToast("Sample loaded");
       });
 
       el.clearInputBtn.addEventListener("click", () => {
@@ -1268,18 +1154,18 @@ print("Total:", total)`;
         if (!file) return;
         el.inputCode.value = await file.text();
         updateStats();
-        showToast(`Loaded ${file.name}`);
+        showToast("Loaded");
         e.target.value = "";
       });
 
       el.copyOutputBtn.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(el.outputCode.value);
-          showToast("Copied obfuscated output");
+          showToast("Copied");
         } catch {
           el.outputCode.select();
           document.execCommand("copy");
-          showToast("Copied obfuscated output");
+          showToast("Copied");
         }
       });
 
@@ -1297,7 +1183,6 @@ print("Total:", total)`;
         el.consolePanel.classList.remove("visible");
       });
 
-      // Modal Controls
       function openModal() {
         el.engineModal.classList.add("open");
         el.engineModal.setAttribute("aria-hidden", "false");
@@ -1326,25 +1211,12 @@ print("Total:", total)`;
       el.fetchRepoRelBtn.addEventListener("click", async () => {
         const url = el.engineUrlInput.value.trim() || "../../src/crustfuscate.lua";
         try {
-          setStatus("", "Loading " + url + "…");
+          setStatus("", "Loading…");
           await loadEngineFromUrl(url);
           closeModal();
-          showToast("Engine loaded");
+          showToast("Loaded");
         } catch (err) {
-          setStatus("error", "Load failed");
-          showError(err.message);
-        }
-      });
-
-      el.fetchGithubRawBtn.addEventListener("click", async () => {
-        el.engineUrlInput.value = GITHUB_RAW_URL;
-        try {
-          setStatus("", "Loading from GitHub Raw…");
-          await loadEngineFromUrl(GITHUB_RAW_URL);
-          closeModal();
-          showToast("Loaded from GitHub Raw");
-        } catch (err) {
-          setStatus("error", "GitHub Raw load failed");
+          setStatus("error", "Failed");
           showError(err.message);
         }
       });
@@ -1355,11 +1227,11 @@ print("Total:", total)`;
         if (!file) return;
         try {
           const code = await file.text();
-          initEngineFromSource(code, "Local: " + file.name);
+          initEngineFromSource(code, file.name);
           closeModal();
-          showToast("Loaded local engine");
+          showToast("Loaded");
         } catch (err) {
-          setStatus("error", "Local engine error");
+          setStatus("error", "Local error");
           showError(err.message);
         }
         e.target.value = "";
@@ -1369,13 +1241,12 @@ print("Total:", total)`;
         state.mode = "api";
         state.apiUrl = el.apiUrlInput.value.trim() || "http://localhost:8080/api/obfuscate";
         el.obfuscateBtn.disabled = false;
-        setStatus("connected", "API Mode · " + state.apiUrl);
+        setStatus("connected", "API");
         showError("");
         closeModal();
-        showToast("Switched to Backend API mode");
+        showToast("API mode");
       });
 
-      // Boot
       el.inputCode.value = SAMPLE_SCRIPT;
       updateStats();
       autoConnectEngine();
