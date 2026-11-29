@@ -727,48 +727,78 @@ end
 
 function Junk.inject(ast, rng, density)
     density = density or 1
-    local function processList(v)
-        if #v == 0 or type(v[1]) ~= "table" or not v[1].kind then return false end
+
+    local processStmtList
+    local walk
+
+    processStmtList = function(list)
+        if type(list) ~= "table" or #list == 0 then return end
+        if type(list[1]) ~= "table" or not list[1].kind then return end
         local newList = {}
-        for _, s in ipairs(v) do
+        for _, s in ipairs(list) do
             if rng:int(1, 10) <= density then
                 newList[#newList+1] = genJunk(rng, 0)
             end
             newList[#newList+1] = s
         end
-        for i = #v, 1, -1 do v[i] = nil end
-        for i = 1, #newList do v[i] = newList[i] end
-        return true
+        for i = #list, 1, -1 do list[i] = nil end
+        for i = 1, #newList do list[i] = newList[i] end
+        for _, s in ipairs(list) do walk(s) end
     end
-    local function walk(node)
-        if type(node) ~= "table" then return end
-        for k, v in pairs(node) do
-            if k == "kind" then goto continue end
-            if type(v) == "table" then
-                if v.kind then
-                    walk(v)
-                else
-                    local isStmtList = processList(v)
-                    if not isStmtList then
-                        for _, x in ipairs(v) do
-                            if type(x)=="table" then
-                                if x.kind then walk(x)
-                                elseif x.cond then
-                                    walk(x.cond)
-                                    if x.body then processList(x.body) end
-                                    if x.body then for _, b in ipairs(x.body) do walk(b) end end
-                                end
-                            end
-                        end
-                    else
-                        for _, s in ipairs(v) do walk(s) end
-                    end
-                end
+
+    walk = function(node)
+        if type(node) ~= "table" or not node.kind then return end
+        local k = node.kind
+        if k == "If" then
+            for _, clause in ipairs(node.clauses) do
+                walk(clause.cond)
+                processStmtList(clause.body)
             end
-            ::continue::
+            if node.orelse then processStmtList(node.orelse) end
+        elseif k == "While" or k == "Repeat" or k == "NumFor" or k == "GenFor" then
+            if node.cond then walk(node.cond) end
+            if node.from then walk(node.from) end
+            if node.to then walk(node.to) end
+            if node.step then walk(node.step) end
+            if node.exprs then for _, e in ipairs(node.exprs) do walk(e) end end
+            processStmtList(node.body)
+        elseif k == "Do" then
+            processStmtList(node.body)
+        elseif k == "Function" then
+            processStmtList(node.body)
+        elseif k == "LocalFunction" or k == "FunctionDecl" then
+            if node.func and node.func.body then processStmtList(node.func.body) end
+        elseif k == "Local" or k == "Assign" or k == "Return" then
+            if node.exprs then for _, e in ipairs(node.exprs) do walk(e) end end
+            if node.targets then for _, t in ipairs(node.targets) do walk(t) end end
+        elseif k == "ExprStat" then
+            walk(node.expr)
+        elseif k == "BinOp" or k == "UnOp" or k == "Paren" then
+            if node.l then walk(node.l) end
+            if node.r then walk(node.r) end
+            if node.e then walk(node.e) end
+        elseif k == "Index" then
+            walk(node.obj)
+            walk(node.key)
+        elseif k == "CallExpr" then
+            walk(node.fn)
+            for _, a in ipairs(node.args) do walk(a) end
+        elseif k == "MethodCall" then
+            walk(node.obj)
+            for _, a in ipairs(node.args) do walk(a) end
+        elseif k == "Table" then
+            for _, fld in ipairs(node.fields) do
+                if fld.k then walk(fld.k) end
+                walk(fld.v)
+            end
         end
     end
-    walk(ast)
+
+    if ast.kind == "Chunk" then
+        processStmtList(ast.body)
+    else
+        walk(ast)
+    end
     return ast
 end
 
@@ -849,57 +879,74 @@ local function flattenBody(rng, stmts)
 end
 
 function Flatten.apply(ast, rng)
-    local function walk(node)
-        if type(node) ~= "table" then return end
-        for k, v in pairs(node) do
-            if k == "kind" then goto continue end
-            if type(v) == "table" then
-                if v.kind then
-                    walk(v)
-                else
-                    for _, x in ipairs(v) do
-                        if type(x)=="table" then
-                            if x.kind then
-                                if x.kind == "If" then
-                                    for _, c in ipairs(x.clauses) do
-                                        if c.body and not containsControl(c.body) then
-                                            c.body = flattenBody(rng, c.body)
-                                        end
-                                        walk({body=c.body})
-                                    end
-                                    if x.orelse and not containsControl(x.orelse) then
-                                        x.orelse = flattenBody(rng, x.orelse)
-                                    end
-                                elseif x.kind=="While" or x.kind=="Repeat" or x.kind=="NumFor" or x.kind=="GenFor" then
-                                    if x.body and not containsControl(x.body) then
-                                        x.body = flattenBody(rng, x.body)
-                                    end
-                                elseif x.kind=="Function" then
-                                    if x.body and not containsControl(x.body) then
-                                        x.body = flattenBody(rng, x.body)
-                                    end
-                                end
-                                walk(x)
-                            elseif x.cond then
-                                walk(x.cond)
-                                if x.body then
-                                    if not containsControl(x.body) then
-                                        x.body = flattenBody(rng, x.body)
-                                    end
-                                    walk({body=x.body})
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-            ::continue::
+    local walk
+    local processStmtList
+
+    processStmtList = function(list)
+        if type(list) ~= "table" or #list == 0 then return end
+        if type(list[1]) ~= "table" or not list[1].kind then return end
+        for _, s in ipairs(list) do walk(s) end
+        if not containsControl(list) then
+            local newList = flattenBody(rng, list)
+            for i = #list, 1, -1 do list[i] = nil end
+            for i = 1, #newList do list[i] = newList[i] end
+            for _, s in ipairs(list) do walk(s) end
         end
     end
-    if ast.body and not containsControl(ast.body) then
-        ast.body = flattenBody(rng, ast.body)
+
+    walk = function(node)
+        if type(node) ~= "table" or not node.kind then return end
+        local k = node.kind
+        if k == "If" then
+            for _, clause in ipairs(node.clauses) do
+                walk(clause.cond)
+                processStmtList(clause.body)
+            end
+            if node.orelse then processStmtList(node.orelse) end
+        elseif k == "While" or k == "Repeat" or k == "NumFor" or k == "GenFor" then
+            if node.cond then walk(node.cond) end
+            if node.from then walk(node.from) end
+            if node.to then walk(node.to) end
+            if node.step then walk(node.step) end
+            if node.exprs then for _, e in ipairs(node.exprs) do walk(e) end end
+            processStmtList(node.body)
+        elseif k == "Do" then
+            processStmtList(node.body)
+        elseif k == "Function" then
+            processStmtList(node.body)
+        elseif k == "LocalFunction" or k == "FunctionDecl" then
+            if node.func and node.func.body then processStmtList(node.func.body) end
+        elseif k == "Local" or k == "Assign" or k == "Return" then
+            if node.exprs then for _, e in ipairs(node.exprs) do walk(e) end end
+            if node.targets then for _, t in ipairs(node.targets) do walk(t) end end
+        elseif k == "ExprStat" then
+            walk(node.expr)
+        elseif k == "BinOp" or k == "UnOp" or k == "Paren" then
+            if node.l then walk(node.l) end
+            if node.r then walk(node.r) end
+            if node.e then walk(node.e) end
+        elseif k == "Index" then
+            walk(node.obj)
+            walk(node.key)
+        elseif k == "CallExpr" then
+            walk(node.fn)
+            for _, a in ipairs(node.args) do walk(a) end
+        elseif k == "MethodCall" then
+            walk(node.obj)
+            for _, a in ipairs(node.args) do walk(a) end
+        elseif k == "Table" then
+            for _, fld in ipairs(node.fields) do
+                if fld.k then walk(fld.k) end
+                walk(fld.v)
+            end
+        end
     end
-    walk(ast)
+
+    if ast.kind == "Chunk" then
+        processStmtList(ast.body)
+    else
+        walk(ast)
+    end
     return ast
 end
 
@@ -2041,5 +2088,5 @@ if arg and arg[0] and (arg[0]:match("crustfuscate") or #arg > 0) then
 end
 
 Crustfuscate.build = Builder.build
-Crustfuscate.version = "1.1"
+Crustfuscate.version = "1.1.1"
 return Crustfuscate
