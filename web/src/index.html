@@ -1,1 +1,1385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crustfuscate v1.1 — Lua Obfuscator Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js"></script>
+  <style>
+    :root {
+      --bg-deep: #120c08;
+      --bg-base: #1a110b;
+      --bg-surface: #231710;
+      --bg-elevated: #2e1f16;
+      --bg-input: #140d09;
 
+      --border-subtle: #3e2a1d;
+      --border-strong: #5e3e29;
+
+      --text-primary: #fdf3e7;
+      --text-secondary: #d8bca2;
+      --text-muted: #9a7a60;
+
+      --orange-300: #fdba74;
+      --orange-400: #fb923c;
+      --orange-500: #f97316;
+      --orange-600: #ea580c;
+      --orange-700: #c2410c;
+
+      --success: #84cc16;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+      --radius: 10px;
+      --mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(900px 520px at 12% -10%, rgba(234, 88, 12, 0.16), transparent 60%),
+        radial-gradient(700px 440px at 90% 0%, rgba(251, 146, 60, 0.09), transparent 55%),
+        var(--bg-deep);
+      color: var(--text-primary);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::-webkit-scrollbar { width: 9px; height: 9px; }
+    ::-webkit-scrollbar-track { background: var(--bg-input); }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 999px;
+      border: 2px solid var(--bg-input);
+    }
+    ::-webkit-scrollbar-thumb:hover { background: var(--orange-600); }
+
+    a { color: var(--orange-400); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .app {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      max-width: 1540px;
+      margin: 0 auto;
+      padding: 16px 20px 20px;
+      gap: 13px;
+    }
+
+    /* Top Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: linear-gradient(180deg, rgba(46, 31, 22, 0.94), rgba(35, 23, 16, 0.94));
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, var(--orange-500), var(--orange-700));
+      box-shadow: 0 0 22px rgba(249, 115, 22, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-title h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      background: linear-gradient(90deg, #fff6ec, var(--orange-400));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .version-badge {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(249, 115, 22, 0.16);
+      color: var(--orange-400);
+      border: 1px solid rgba(249, 115, 22, 0.4);
+    }
+
+    .brand-sub {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Status Pill */
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .status-pill:hover {
+      border-color: var(--orange-500);
+      background: var(--bg-elevated);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warn);
+      box-shadow: 0 0 8px var(--orange-500);
+      flex-shrink: 0;
+    }
+    .dot.connected { background: var(--success); box-shadow: 0 0 8px rgba(132, 204, 22, 0.75); }
+    .dot.error { background: var(--danger); box-shadow: 0 0 8px rgba(239, 68, 68, 0.75); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 13px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      transition: all 0.15s ease;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+    .btn:hover:not(:disabled) {
+      border-color: var(--orange-400);
+      background: #3a271c;
+      text-decoration: none;
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--orange-500), var(--orange-600));
+      border-color: var(--orange-400);
+      color: #fffaf5;
+      font-weight: 700;
+      padding: 9px 18px;
+      box-shadow: 0 4px 18px rgba(234, 88, 12, 0.35);
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, var(--orange-400), var(--orange-500));
+      border-color: var(--orange-300);
+      transform: translateY(-1px);
+      box-shadow: 0 6px 22px rgba(249, 115, 22, 0.45);
+    }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 0.76rem;
+      border-radius: 6px;
+    }
+
+    /* Controls Bar */
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+    }
+
+    .control-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 14px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field label {
+      font-size: 0.71rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+    }
+
+    select, input[type="text"], input[type="number"] {
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      border-radius: 7px;
+      padding: 7px 11px;
+      font-size: 0.84rem;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    select:focus, input:focus {
+      border-color: var(--orange-500);
+      box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.18);
+    }
+
+    .seed-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .seed-wrap input {
+      width: 130px;
+      font-family: var(--mono);
+    }
+
+    .preset-info {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      padding: 7px 12px;
+      background: rgba(20, 13, 9, 0.75);
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
+      line-height: 1.35;
+    }
+    .preset-info strong { color: var(--orange-400); }
+
+    /* Error / Alert Bar */
+    .alert-error {
+      display: none;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .alert-error.visible { display: block; }
+
+    /* Workbench Split */
+    .workbench {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      flex: 1;
+      min-height: 490px;
+    }
+    @media (max-width: 980px) {
+      .workbench { grid-template-columns: 1fr; }
+    }
+
+    .pane {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      overflow: hidden;
+      min-height: 470px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+    }
+
+    .pane-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .pane-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .pane-tag {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: rgba(249, 115, 22, 0.14);
+      color: var(--orange-400);
+      border: 1px solid rgba(249, 115, 22, 0.3);
+    }
+
+    .pane-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* Macro Bar */
+    .macro-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 10px;
+      background: rgba(20, 13, 9, 0.7);
+      border-bottom: 1px solid var(--border-subtle);
+      overflow-x: auto;
+    }
+
+    .macro-label {
+      font-size: 0.69rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      margin-right: 2px;
+    }
+
+    .macro-chip {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 3px 8px;
+      border-radius: 5px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--orange-300);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s ease;
+    }
+    .macro-chip:hover {
+      background: rgba(249, 115, 22, 0.18);
+      border-color: var(--orange-500);
+      color: #fff;
+    }
+
+    /* Code Editors */
+    .editor-wrap {
+      position: relative;
+      flex: 1;
+      display: flex;
+      background: var(--bg-input);
+    }
+
+    textarea.code-editor {
+      width: 100%;
+      height: 100%;
+      min-height: 360px;
+      resize: none;
+      border: none;
+      outline: none;
+      padding: 14px;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--mono);
+      font-size: 0.83rem;
+      line-height: 1.58;
+      tab-size: 2;
+      white-space: pre;
+      overflow: auto;
+    }
+
+    textarea.code-editor::placeholder {
+      color: #6b5240;
+    }
+
+    .pane-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 12px;
+      background: rgba(20, 13, 9, 0.85);
+      border-top: 1px solid var(--border-subtle);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--text-muted);
+    }
+
+    .stat-highlight {
+      color: var(--orange-400);
+      font-weight: 700;
+    }
+
+    /* Sandbox Console Drawer */
+    .console-panel {
+      display: none;
+      flex-direction: column;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .console-panel.visible { display: flex; }
+
+    .console-body {
+      background: var(--bg-input);
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      line-height: 1.5;
+      color: var(--text-secondary);
+      max-height: 200px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    .console-body.is-err { color: #fca5a5; }
+    .console-body.is-ok { color: #bef264; }
+
+    /* Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 6, 4, 0.78);
+      backdrop-filter: blur(4px);
+      z-index: 50;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+
+    .modal {
+      width: 100%;
+      max-width: 560px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      overflow: hidden;
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 13px 16px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .modal-head h2 {
+      margin: 0;
+      font-size: 1rem;
+      color: var(--text-primary);
+    }
+
+    .modal-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+    }
+
+    .mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .mode-tab {
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text-secondary);
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+    }
+    .mode-tab.active {
+      background: rgba(249, 115, 22, 0.16);
+      border-color: var(--orange-500);
+      color: var(--orange-300);
+    }
+
+    .hint {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--orange-500);
+      color: var(--text-primary);
+      padding: 10px 15px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+      z-index: 80;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .hidden-input { display: none; }
+
+    footer {
+      text-align: center;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      padding-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff7ed" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+            <path d="M12 22V12"/>
+            <path d="M21 7l-9 5-9-5"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">
+            <h1>Crustfuscate</h1>
+            <span class="version-badge" id="versionBadge">v1.1</span>
+          </div>
+          <div class="brand-sub">Lua Virtualizer · AST Junk &amp; Flattening · Encrypted Bytecode &amp; Integrity</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button class="status-pill" id="engineStatusBtn" title="Configure engine connection">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">Connecting to crustfuscate.lua…</span>
+        </button>
+
+        <a class="btn btn-sm"
+           href="https://github.com/calleddreii-code/Crustfuscate"
+           target="_blank" rel="noopener noreferrer">
+          GitHub Repo
+        </a>
+
+        <button class="btn btn-primary" id="obfuscateBtn" disabled>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+          Obfuscate
+        </button>
+      </div>
+    </header>
+
+    <!-- Controls Bar -->
+    <section class="controls">
+      <div class="control-group">
+        <div class="field">
+          <label for="targetSelect">Target</label>
+          <select id="targetSelect">
+            <option value="lua51" selected>Lua 5.1 / LuaJIT (lua51)</option>
+            <option value="lua54">Lua 5.4 (lua54)</option>
+            <option value="luau">Luau (luau)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="presetSelect">Preset</label>
+          <select id="presetSelect">
+            <option value="fast">fast — Minimal, smallest output</option>
+            <option value="standard" selected>standard — Junk (2) + Flattening</option>
+            <option value="strong">strong — Junk (4) + Flattening</option>
+            <option value="max">max — Max Junk (7) + Flattening</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="seedInput">Seed (optional)</label>
+          <div class="seed-wrap">
+            <input type="number" id="seedInput" placeholder="random" min="1" step="1" />
+            <button class="btn btn-sm" id="randomSeedBtn" title="Generate random seed">Dice</button>
+            <button class="btn btn-sm" id="clearSeedBtn" title="Use time-based random seed">Auto</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="preset-info" id="presetInfo">
+        <strong>standard:</strong> Injects dead vars &amp; fake loops (density 2) + control-flow state-machine flattening + shuffled opcode VM &amp; integrity check.
+      </div>
+    </section>
+
+    <!-- Error Bar -->
+    <div class="alert-error" id="errorBox" role="alert"></div>
+
+    <!-- Main Workbench -->
+    <main class="workbench">
+      <!-- Input Pane -->
+      <section class="pane">
+        <div class="pane-header">
+          <div class="pane-title">
+            <span>Input Lua Source</span>
+            <span class="pane-tag">plain.lua</span>
+          </div>
+          <div class="pane-actions">
+            <button class="btn btn-sm" id="loadSampleBtn">Load Sample</button>
+            <button class="btn btn-sm" id="uploadSourceBtn">Upload .lua</button>
+            <button class="btn btn-sm" id="clearInputBtn">Clear</button>
+            <input type="file" id="sourceFileInput" class="hidden-input" accept=".lua,.luau,.txt" />
+          </div>
+        </div>
+
+        <div class="macro-bar" title="Click a reserved CFS_* macro to insert at cursor">
+          <span class="macro-label">CFS Macros:</span>
+          <button class="macro-chip" data-snippet='CFS_ENCSTR("secret_token")' title="Encrypts a compile-time constant string">CFS_ENCSTR</button>
+          <button class="macro-chip" data-snippet='CFS_ENCNUM(1337)' title="Encrypts a compile-time constant number">CFS_ENCNUM</button>
+          <button class="macro-chip" data-snippet='CFS_ENCBUF("payload")' title="Encrypts a constant string buffer">CFS_ENCBUF</button>
+          <button class="macro-chip" data-snippet='CFS_REWRITE(x + 1, { preset = "standard" })' title="Marks expression for MORPH rewrite">CFS_REWRITE</button>
+          <button class="macro-chip" data-snippet='CFS_STACKALLOC(16)' title="Allocates a VM stack table">CFS_STACKALLOC</button>
+          <button class="macro-chip" data-snippet='CFS_NO_VIRTUALIZE(function() return 1 end)' title="Marks function literal native">CFS_NO_VIRTUALIZE</button>
+          <button class="macro-chip" data-snippet='CFS_PRECHECK(function() return 42 end, 42)' title="Runtime precheck assertion">CFS_PRECHECK</button>
+          <button class="macro-chip" data-snippet='CFS_OBFUSCATED' title="Compile-time boolean true when obfuscated">CFS_OBFUSCATED</button>
+          <button class="macro-chip" data-snippet='CFS_CRASH()' title="Triggers VM tamper crash">CFS_CRASH</button>
+        </div>
+
+        <div class="editor-wrap">
+          <textarea
+            id="inputCode"
+            class="code-editor"
+            spellcheck="false"
+            placeholder="-- Paste your Lua / Luau script here (Ctrl+Enter to obfuscate)..."
+          ></textarea>
+        </div>
+
+        <div class="pane-footer">
+          <span id="inputStats">0 bytes · 0 lines</span>
+          <span>Shortcut: <span class="stat-highlight">Ctrl / Cmd + Enter</span></span>
+        </div>
+      </section>
+
+      <!-- Output Pane -->
+      <section class="pane">
+        <div class="pane-header">
+          <div class="pane-title">
+            <span>Obfuscated Output</span>
+            <span class="pane-tag">out.lua</span>
+          </div>
+          <div class="pane-actions">
+            <button class="btn btn-sm" id="testRunBtn" disabled title="Test run obfuscated output inside a sandboxed browser Lua VM">Test Run</button>
+            <button class="btn btn-sm" id="copyOutputBtn" disabled>Copy</button>
+            <button class="btn btn-sm" id="downloadOutputBtn" disabled>Download .lua</button>
+          </div>
+        </div>
+
+        <div class="editor-wrap">
+          <textarea
+            id="outputCode"
+            class="code-editor"
+            readonly
+            spellcheck="false"
+            placeholder="-- Obfuscated VM loader will appear here..."
+          ></textarea>
+        </div>
+
+        <div class="pane-footer">
+          <span id="outputStats">0 bytes · 0 lines</span>
+          <span id="buildMetrics">Ready</span>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sandbox Output Console -->
+    <section class="console-panel" id="consolePanel">
+      <div class="pane-header">
+        <div class="pane-title">
+          <span>Sandbox Execution Output</span>
+          <span class="pane-tag">Fengari Lua 5.3</span>
+        </div>
+        <div class="pane-actions">
+          <button class="btn btn-sm" id="closeConsoleBtn">Close</button>
+        </div>
+      </div>
+      <div class="console-body" id="consoleBody"></div>
+    </section>
+
+    <footer>
+      Crustfuscate v1.1 · Client-side engine powered by
+      <a href="https://github.com/calleddreii-code/Crustfuscate/blob/main/src/crustfuscate.lua" target="_blank" rel="noopener noreferrer">src/crustfuscate.lua</a>
+      via Fengari
+    </footer>
+  </div>
+
+  <!-- Engine Connection Modal -->
+  <div class="modal-backdrop" id="engineModal" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h2 id="modalTitle">Engine Connection</h2>
+        <button class="btn btn-sm" id="closeModalBtn">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="mode-tabs">
+          <button class="mode-tab active" data-mode="browser">Browser VM (Fengari)</button>
+          <button class="mode-tab" data-mode="api">Backend HTTP API</button>
+        </div>
+
+        <div id="browserModeSettings">
+          <div class="field">
+            <label for="engineUrlInput">crustfuscate.lua URL</label>
+            <input type="text" id="engineUrlInput" value="../../src/crustfuscate.lua" />
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+            <button class="btn btn-sm" id="fetchRepoRelBtn">Reload ../../src/crustfuscate.lua</button>
+            <button class="btn btn-sm" id="fetchGithubRawBtn">Load from GitHub Raw</button>
+            <button class="btn btn-sm" id="pickLocalEngineBtn">Load Local File…</button>
+            <input type="file" id="engineFileInput" class="hidden-input" accept=".lua,.txt" />
+          </div>
+          <p class="hint" style="margin-top:10px;">
+            In Browser VM mode, <code>src/crustfuscate.lua</code> runs locally inside your browser using Fengari.
+            If relative fetch fails (e.g. opened via <code>file://</code>), it automatically falls back to GitHub Raw.
+          </p>
+        </div>
+
+        <div id="apiModeSettings" style="display:none;">
+          <div class="field">
+            <label for="apiUrlInput">Obfuscate Endpoint (POST JSON)</label>
+            <input type="text" id="apiUrlInput" value="http://localhost:8080/api/obfuscate" />
+          </div>
+          <p class="hint" style="margin-top:10px;">
+            Sends <code>{ source, target, preset, seed }</code> as JSON and expects <code>{ output }</code> (or plain text).
+          </p>
+          <button class="btn btn-primary btn-sm" id="saveApiModeBtn" style="margin-top:6px;">Use API Mode</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const GITHUB_RAW_URL =
+        "https://raw.githubusercontent.com/calleddreii-code/Crustfuscate/main/src/crustfuscate.lua";
+      const CANDIDATE_URLS = [
+        "../../src/crustfuscate.lua",
+        "./crustfuscate.lua",
+        GITHUB_RAW_URL
+      ];
+
+      const PRESET_DESCRIPTIONS = {
+        fast: "<strong>fast:</strong> Minimal protection & smallest output (junk density 0, no flattening).",
+        standard: "<strong>standard:</strong> Dead-code junk (density 2) + control-flow flattening + shuffled opcode VM.",
+        strong: "<strong>strong:</strong> Heavier junk injection (density 4) + control-flow flattening + integrity verification.",
+        max: "<strong>max:</strong> Maximum junk density (7) + control-flow flattening + full bytecode encryption."
+      };
+
+      const SAMPLE_SCRIPT = `-- Crustfuscate v1.1 Sample Script
+local secret = CFS_ENCSTR("Hello from Crustfuscate!")
+local magic  = CFS_ENCNUM(42)
+
+local function greet(name)
+  if CFS_OBFUSCATED then
+    print("[VM] " .. secret .. " -> " .. tostring(name))
+  end
+  local score = CFS_REWRITE(magic + 8, { preset = "standard" })
+  return score
+end
+
+local total = 0
+for i = 1, 3 do
+  total = total + greet("User #" .. i)
+end
+print("Total:", total)`;
+
+      // DOM elements
+      const el = {
+        versionBadge: document.getElementById("versionBadge"),
+        statusDot: document.getElementById("statusDot"),
+        statusText: document.getElementById("statusText"),
+        engineStatusBtn: document.getElementById("engineStatusBtn"),
+        obfuscateBtn: document.getElementById("obfuscateBtn"),
+        targetSelect: document.getElementById("targetSelect"),
+        presetSelect: document.getElementById("presetSelect"),
+        presetInfo: document.getElementById("presetInfo"),
+        seedInput: document.getElementById("seedInput"),
+        randomSeedBtn: document.getElementById("randomSeedBtn"),
+        clearSeedBtn: document.getElementById("clearSeedBtn"),
+        errorBox: document.getElementById("errorBox"),
+        inputCode: document.getElementById("inputCode"),
+        outputCode: document.getElementById("outputCode"),
+        inputStats: document.getElementById("inputStats"),
+        outputStats: document.getElementById("outputStats"),
+        buildMetrics: document.getElementById("buildMetrics"),
+        loadSampleBtn: document.getElementById("loadSampleBtn"),
+        uploadSourceBtn: document.getElementById("uploadSourceBtn"),
+        sourceFileInput: document.getElementById("sourceFileInput"),
+        clearInputBtn: document.getElementById("clearInputBtn"),
+        testRunBtn: document.getElementById("testRunBtn"),
+        copyOutputBtn: document.getElementById("copyOutputBtn"),
+        downloadOutputBtn: document.getElementById("downloadOutputBtn"),
+        consolePanel: document.getElementById("consolePanel"),
+        consoleBody: document.getElementById("consoleBody"),
+        closeConsoleBtn: document.getElementById("closeConsoleBtn"),
+        engineModal: document.getElementById("engineModal"),
+        closeModalBtn: document.getElementById("closeModalBtn"),
+        engineUrlInput: document.getElementById("engineUrlInput"),
+        fetchRepoRelBtn: document.getElementById("fetchRepoRelBtn"),
+        fetchGithubRawBtn: document.getElementById("fetchGithubRawBtn"),
+        pickLocalEngineBtn: document.getElementById("pickLocalEngineBtn"),
+        engineFileInput: document.getElementById("engineFileInput"),
+        apiUrlInput: document.getElementById("apiUrlInput"),
+        saveApiModeBtn: document.getElementById("saveApiModeBtn"),
+        browserModeSettings: document.getElementById("browserModeSettings"),
+        apiModeSettings: document.getElementById("apiModeSettings"),
+        toast: document.getElementById("toast")
+      };
+
+      const state = {
+        mode: "browser", // "browser" | "api"
+        luaState: null,
+        engineReady: false,
+        engineSourceLabel: "",
+        apiUrl: "http://localhost:8080/api/obfuscate"
+      };
+
+      function showToast(msg) {
+        el.toast.textContent = msg;
+        el.toast.classList.add("show");
+        clearTimeout(showToast._t);
+        showToast._t = setTimeout(() => el.toast.classList.remove("show"), 2300);
+      }
+
+      function setStatus(kind, text) {
+        el.statusDot.className = "dot" + (kind ? " " + kind : "");
+        el.statusText.textContent = text;
+      }
+
+      function showError(msg) {
+        if (!msg) {
+          el.errorBox.classList.remove("visible");
+          el.errorBox.textContent = "";
+        } else {
+          el.errorBox.textContent = msg;
+          el.errorBox.classList.add("visible");
+        }
+      }
+
+      function formatBytes(bytes) {
+        if (bytes < 1024) return bytes + " B";
+        return (bytes / 1024).toFixed(2) + " KB";
+      }
+
+      function countLines(str) {
+        if (!str) return 0;
+        return str.split(/\r\n|\r|\n/).length;
+      }
+
+      function updateStats() {
+        const inVal = el.inputCode.value;
+        const outVal = el.outputCode.value;
+        el.inputStats.textContent = `${formatBytes(new Blob([inVal]).size)} · ${countLines(inVal)} lines`;
+        el.outputStats.textContent = `${formatBytes(new Blob([outVal]).size)} · ${countLines(outVal)} lines`;
+        const hasOut = outVal.length > 0;
+        el.copyOutputBtn.disabled = !hasOut;
+        el.downloadOutputBtn.disabled = !hasOut;
+        el.testRunBtn.disabled = !hasOut || typeof window.fengari === "undefined";
+      }
+
+      // --- Fengari Lua Bridge ---
+      function initEngineFromSource(luaCode, sourceLabel) {
+        if (typeof window.fengari === "undefined") {
+          throw new Error("Fengari Web VM failed to load from CDN. Check internet connection or switch to Backend API mode.");
+        }
+        const { lua, lauxlib, lualib, to_luastring, to_jsstring } = window.fengari;
+
+        const L = lauxlib.luaL_newstate();
+        lualib.luaL_openlibs(L);
+
+        // Ensure CLI auto-run at bottom of crustfuscate.lua does NOT trigger
+        lua.lua_pushnil(L);
+        lua.lua_setglobal(L, to_luastring("arg"));
+
+        const status = lauxlib.luaL_loadbuffer(
+          L,
+          to_luastring(luaCode),
+          luaCode.length,
+          to_luastring("crustfuscate.lua")
+        );
+        if (status !== 0) {
+          const err = to_jsstring(lua.lua_tostring(L, -1));
+          throw new Error("Engine parse error: " + err);
+        }
+        if (lua.lua_pcall(L, 0, 1, 0) !== 0) {
+          const err = to_jsstring(lua.lua_tostring(L, -1));
+          throw new Error("Engine init error: " + err);
+        }
+
+        lua.lua_setglobal(L, to_luastring("__CrustfuscateEngine"));
+
+        // Read Crustfuscate.version
+        const verCheck = `
+          if type(__CrustfuscateEngine) ~= "table" or type(__CrustfuscateEngine.build) ~= "function" then
+            error("Loaded Lua file did not return a Crustfuscate engine table with .build()")
+          end
+          return tostring(__CrustfuscateEngine.version or "1.1")
+        `;
+        if (lauxlib.luaL_loadstring(L, to_luastring(verCheck)) !== 0 || lua.lua_pcall(L, 0, 1, 0) !== 0) {
+          const err = to_jsstring(lua.lua_tostring(L, -1));
+          throw new Error(err);
+        }
+        const version = to_jsstring(lua.lua_tostring(L, -1));
+        lua.lua_pop(L, 1);
+
+        state.luaState = L;
+        state.engineReady = true;
+        state.mode = "browser";
+        state.engineSourceLabel = sourceLabel;
+
+        el.versionBadge.textContent = "v" + version;
+        el.obfuscateBtn.disabled = false;
+        setStatus("connected", `Engine v${version} · ${sourceLabel}`);
+        showError("");
+      }
+
+      async function loadEngineFromUrl(url) {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+        const code = await res.text();
+        initEngineFromSource(code, url.startsWith("http") ? "GitHub Raw" : url);
+      }
+
+      async function autoConnectEngine() {
+        setStatus("", "Loading src/crustfuscate.lua…");
+        el.obfuscateBtn.disabled = true;
+
+        if (typeof window.fengari === "undefined") {
+          setStatus("error", "Fengari unavailable (offline?)");
+          showError("Could not load Fengari VM from jsDelivr CDN. Use Backend API mode or check your connection.");
+          return;
+        }
+
+        const errors = [];
+        for (const url of CANDIDATE_URLS) {
+          try {
+            await loadEngineFromUrl(url);
+            el.engineUrlInput.value = url;
+            return;
+          } catch (err) {
+            errors.push(`${url}: ${err.message}`);
+          }
+        }
+
+        setStatus("error", "Engine not loaded (click to configure)");
+        showError(
+          "Could not auto-load crustfuscate.lua:\n" +
+          errors.join("\n") +
+          "\n\nClick the status pill in the top bar to load a local crustfuscate.lua or switch to API mode."
+        );
+      }
+
+      function runBrowserObfuscate(source, target, preset, seed) {
+        const { lua, lauxlib, to_luastring, to_jsstring } = window.fengari;
+        const L = state.luaState;
+
+        lua.lua_pushstring(L, to_luastring(source));
+        lua.lua_setglobal(L, to_luastring("__CF_SRC"));
+
+        lua.lua_pushstring(L, to_luastring(target));
+        lua.lua_setglobal(L, to_luastring("__CF_TARGET"));
+
+        lua.lua_pushstring(L, to_luastring(preset));
+        lua.lua_setglobal(L, to_luastring("__CF_PRESET"));
+
+        if (seed !== null && seed !== undefined && !Number.isNaN(seed)) {
+          lua.lua_pushinteger(L, seed);
+        } else {
+          lua.lua_pushnil(L);
+        }
+        lua.lua_setglobal(L, to_luastring("__CF_SEED"));
+
+        const runner = `
+          local ok, res = pcall(function()
+            return __CrustfuscateEngine.build(__CF_SRC, {
+              target = __CF_TARGET,
+              preset = __CF_PRESET,
+              seed   = __CF_SEED
+            })
+          end)
+          __CF_OK = ok
+          __CF_RES = tostring(res)
+        `;
+
+        if (lauxlib.luaL_loadstring(L, to_luastring(runner)) !== 0 || lua.lua_pcall(L, 0, 0, 0) !== 0) {
+          const err = to_jsstring(lua.lua_tostring(L, -1));
+          lua.lua_pop(L, 1);
+          throw new Error(err);
+        }
+
+        lua.lua_getglobal(L, to_luastring("__CF_OK"));
+        const ok = lua.lua_toboolean(L, -1);
+        lua.lua_pop(L, 1);
+
+        lua.lua_getglobal(L, to_luastring("__CF_RES"));
+        const resultStr = to_jsstring(lua.lua_tostring(L, -1));
+        lua.lua_pop(L, 1);
+
+        if (!ok) {
+          throw new Error(resultStr);
+        }
+        return resultStr;
+      }
+
+      async function runApiObfuscate(source, target, preset, seed) {
+        const res = await fetch(state.apiUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source, target, preset, seed })
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          throw new Error(`API HTTP ${res.status}: ${text}`);
+        }
+        try {
+          const data = JSON.parse(text);
+          if (data.error) throw new Error(data.error);
+          return data.output ?? text;
+        } catch (e) {
+          if (e instanceof SyntaxError) return text;
+          throw e;
+        }
+      }
+
+      async function handleObfuscate() {
+        const source = el.inputCode.value;
+        if (!source.trim()) {
+          showError("Input Lua source is empty.");
+          return;
+        }
+
+        showError("");
+        el.obfuscateBtn.disabled = true;
+        const originalBtnHtml = el.obfuscateBtn.innerHTML;
+        el.obfuscateBtn.textContent = "Obfuscating…";
+
+        const target = el.targetSelect.value;
+        const preset = el.presetSelect.value;
+        const rawSeed = el.seedInput.value.trim();
+        const seed = rawSeed === "" ? null : parseInt(rawSeed, 10);
+
+        const t0 = performance.now();
+        try {
+          let out;
+          if (state.mode === "browser") {
+            if (!state.engineReady) throw new Error("Engine is not loaded.");
+            out = runBrowserObfuscate(source, target, preset, seed);
+          } else {
+            out = await runApiObfuscate(source, target, preset, seed);
+          }
+          const dt = Math.round(performance.now() - t0);
+          el.outputCode.value = out;
+
+          const inBytes = new Blob([source]).size || 1;
+          const outBytes = new Blob([out]).size;
+          const ratio = (outBytes / inBytes).toFixed(2);
+          el.buildMetrics.innerHTML =
+            `Built in <span class="stat-highlight">${dt} ms</span> · <span class="stat-highlight">${ratio}x</span> size`;
+          updateStats();
+          showToast("Obfuscation complete");
+        } catch (err) {
+          showError(err.message || String(err));
+        } finally {
+          el.obfuscateBtn.innerHTML = originalBtnHtml;
+          el.obfuscateBtn.disabled = !state.engineReady && state.mode === "browser";
+        }
+      }
+
+      // --- Sandbox Test Run ---
+      function handleTestRun() {
+        const code = el.outputCode.value;
+        if (!code || typeof window.fengari === "undefined") return;
+
+        const { lua, lauxlib, lualib, to_luastring, to_jsstring } = window.fengari;
+        const S = lauxlib.luaL_newstate();
+        lualib.luaL_openlibs(S);
+
+        lua.lua_pushstring(S, to_luastring(code));
+        lua.lua_setglobal(S, to_luastring("__CF_RUN_CODE"));
+
+        const harness = `
+          local __logs = {}
+          unpack = unpack or table.unpack
+          print = function(...)
+            local t = {}
+            local n = select("#", ...)
+            for i = 1, n do t[i] = tostring(select(i, ...)) end
+            __logs[#__logs + 1] = table.concat(t, "\t")
+          end
+          local fn, lerr = load(__CF_RUN_CODE, "out.lua")
+          if not fn then
+            __SB_OK = false
+            __SB_MSG = "Compile Error: " .. tostring(lerr)
+          else
+            local ok, res = pcall(fn)
+            __SB_OK = ok
+            if not ok then
+              if #__logs > 0 then
+                __SB_MSG = table.concat(__logs, "\n") .. "\nRuntime Error: " .. tostring(res)
+              else
+                __SB_MSG = "Runtime Error: " .. tostring(res)
+              end
+            else
+              if res ~= nil then __logs[#__logs + 1] = "[return] " .. tostring(res) end
+              __SB_MSG = (#__logs > 0) and table.concat(__logs, "\n") or "(executed cleanly with no output)"
+            end
+          end
+        `;
+
+        lauxlib.luaL_loadstring(S, to_luastring(harness));
+        lua.lua_pcall(S, 0, 0, 0);
+
+        lua.lua_getglobal(S, to_luastring("__SB_OK"));
+        const ok = lua.lua_toboolean(S, -1);
+        lua.lua_pop(S, 1);
+
+        lua.lua_getglobal(S, to_luastring("__SB_MSG"));
+        const msg = to_jsstring(lua.lua_tostring(S, -1));
+        lua.lua_pop(S, 1);
+
+        el.consoleBody.textContent = msg;
+        el.consoleBody.className = "console-body " + (ok ? "is-ok" : "is-err");
+        el.consolePanel.classList.add("visible");
+      }
+
+      // --- UI Events ---
+      el.inputCode.addEventListener("input", updateStats);
+      el.presetSelect.addEventListener("change", () => {
+        el.presetInfo.innerHTML = PRESET_DESCRIPTIONS[el.presetSelect.value] || "";
+      });
+
+      el.randomSeedBtn.addEventListener("click", () => {
+        el.seedInput.value = Math.floor(Math.random() * 2147483646) + 1;
+      });
+      el.clearSeedBtn.addEventListener("click", () => {
+        el.seedInput.value = "";
+      });
+
+      el.obfuscateBtn.addEventListener("click", handleObfuscate);
+      el.inputCode.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          if (!el.obfuscateBtn.disabled) handleObfuscate();
+        }
+        // Tab key inserts 2 spaces
+        if (e.key === "Tab") {
+          e.preventDefault();
+          const start = el.inputCode.selectionStart;
+          const end = el.inputCode.selectionEnd;
+          el.inputCode.setRangeText("  ", start, end, "end");
+          updateStats();
+        }
+      });
+
+      // Macro insertion chips
+      document.querySelectorAll(".macro-chip").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const snippet = chip.getAttribute("data-snippet") || "";
+          const start = el.inputCode.selectionStart ?? el.inputCode.value.length;
+          const end = el.inputCode.selectionEnd ?? start;
+          el.inputCode.focus();
+          el.inputCode.setRangeText(snippet, start, end, "end");
+          updateStats();
+        });
+      });
+
+      el.loadSampleBtn.addEventListener("click", () => {
+        el.inputCode.value = SAMPLE_SCRIPT;
+        updateStats();
+        showToast("Sample script loaded");
+      });
+
+      el.clearInputBtn.addEventListener("click", () => {
+        el.inputCode.value = "";
+        updateStats();
+      });
+
+      el.uploadSourceBtn.addEventListener("click", () => el.sourceFileInput.click());
+      el.sourceFileInput.addEventListener("change", async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        el.inputCode.value = await file.text();
+        updateStats();
+        showToast(`Loaded ${file.name}`);
+        e.target.value = "";
+      });
+
+      el.copyOutputBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(el.outputCode.value);
+          showToast("Copied obfuscated output");
+        } catch {
+          el.outputCode.select();
+          document.execCommand("copy");
+          showToast("Copied obfuscated output");
+        }
+      });
+
+      el.downloadOutputBtn.addEventListener("click", () => {
+        const blob = new Blob([el.outputCode.value], { type: "text/plain;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "out.lua";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      });
+
+      el.testRunBtn.addEventListener("click", handleTestRun);
+      el.closeConsoleBtn.addEventListener("click", () => {
+        el.consolePanel.classList.remove("visible");
+      });
+
+      // Modal Controls
+      function openModal() {
+        el.engineModal.classList.add("open");
+        el.engineModal.setAttribute("aria-hidden", "false");
+      }
+      function closeModal() {
+        el.engineModal.classList.remove("open");
+        el.engineModal.setAttribute("aria-hidden", "true");
+      }
+
+      el.engineStatusBtn.addEventListener("click", openModal);
+      el.closeModalBtn.addEventListener("click", closeModal);
+      el.engineModal.addEventListener("click", (e) => {
+        if (e.target === el.engineModal) closeModal();
+      });
+
+      document.querySelectorAll(".mode-tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+          document.querySelectorAll(".mode-tab").forEach((t) => t.classList.remove("active"));
+          tab.classList.add("active");
+          const m = tab.dataset.mode;
+          el.browserModeSettings.style.display = m === "browser" ? "block" : "none";
+          el.apiModeSettings.style.display = m === "api" ? "block" : "none";
+        });
+      });
+
+      el.fetchRepoRelBtn.addEventListener("click", async () => {
+        const url = el.engineUrlInput.value.trim() || "../../src/crustfuscate.lua";
+        try {
+          setStatus("", "Loading " + url + "…");
+          await loadEngineFromUrl(url);
+          closeModal();
+          showToast("Engine loaded");
+        } catch (err) {
+          setStatus("error", "Load failed");
+          showError(err.message);
+        }
+      });
+
+      el.fetchGithubRawBtn.addEventListener("click", async () => {
+        el.engineUrlInput.value = GITHUB_RAW_URL;
+        try {
+          setStatus("", "Loading from GitHub Raw…");
+          await loadEngineFromUrl(GITHUB_RAW_URL);
+          closeModal();
+          showToast("Loaded from GitHub Raw");
+        } catch (err) {
+          setStatus("error", "GitHub Raw load failed");
+          showError(err.message);
+        }
+      });
+
+      el.pickLocalEngineBtn.addEventListener("click", () => el.engineFileInput.click());
+      el.engineFileInput.addEventListener("change", async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        try {
+          const code = await file.text();
+          initEngineFromSource(code, "Local: " + file.name);
+          closeModal();
+          showToast("Loaded local engine");
+        } catch (err) {
+          setStatus("error", "Local engine error");
+          showError(err.message);
+        }
+        e.target.value = "";
+      });
+
+      el.saveApiModeBtn.addEventListener("click", () => {
+        state.mode = "api";
+        state.apiUrl = el.apiUrlInput.value.trim() || "http://localhost:8080/api/obfuscate";
+        el.obfuscateBtn.disabled = false;
+        setStatus("connected", "API Mode · " + state.apiUrl);
+        showError("");
+        closeModal();
+        showToast("Switched to Backend API mode");
+      });
+
+      // Boot
+      el.inputCode.value = SAMPLE_SCRIPT;
+      updateStats();
+      autoConnectEngine();
+    })();
+  </script>
+</body>
+</html>
