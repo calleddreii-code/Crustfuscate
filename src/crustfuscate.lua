@@ -1,4 +1,4 @@
---! Crustfuscate v1.1 — Single-file obfuscator (patched: web-safe)
+--! Crustfuscate v1.1 — Single-file obfuscator (web-safe patched)
 --! Lua 5.1+ / 5.4 / Luau compatible for the *host*; output targets are selectable.
 --! Usage: lua crustfuscate.lua --input script.lua --output out.lua --target lua51 --preset standard
 --!
@@ -79,7 +79,7 @@ function Lexer:advance(n)
 end
 function Lexer:add(t,v,line) self.tokens[#self.tokens+1] = {type=t, value=v, line=line or self.line} end
 
--- PATCHED: iterative (no per-character method frames) — prevents stack overflow
+-- Iterative; one frame per string literal (prevents overflow on long strings)
 function Lexer:readString(q)
     local startLine = self.line
     self:advance()
@@ -1052,7 +1052,7 @@ local function randomKeyBytes(rng, n)
     return b
 end
 
--- PATCHED: depth guard turns deep macro recursion into a clear error
+-- Depth guard: turns pathological macro recursion into a clear error
 function Compiler:expandMacro(f, e)
     self.macroDepth = (self.macroDepth or 0) + 1
     if self.macroDepth > 32 then
@@ -2018,7 +2018,7 @@ function Builder.build(source, opts)
     local target = opts.target or "lua51"
     local seed = opts.seed
 
-    -- Guard: refuse to re-obfuscate output (prevents stack overflow on paste-back)
+    -- Refuse to re-obfuscate output (prevents deep recursion on paste-back)
     if type(source) == "string"
        and source:find("-- crustfuscated", 1, true)
        and source:find("local __cf", 1, true) then
