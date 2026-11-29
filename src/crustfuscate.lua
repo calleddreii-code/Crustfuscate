@@ -1,959 +1,858 @@
---! Crustfuscate v1.1 — Single-file obfuscator (web-safe patched)
---! Lua 5.1+ / 5.4 / Luau compatible for the *host*; output targets are selectable.
---! Usage: lua crustfuscate.lua --input script.lua --output out.lua --target lua51 --preset standard
---!
---! Macro prefix: CFS. All CFS_* identifiers are reserved.
+/* Crustfuscate — JS port of the Lua obfuscator engine.
+ * API:
+ *   Crustfuscate.build(source, { target, preset, seed }) -> string (obfuscated Lua)
+ *   Crustfuscate.version
+ */
+(function (global) {
+  "use strict";
 
-local Crustfuscate = {}
-
---=====================================================================
--- SECTION 1: RNG / HASH
---=====================================================================
-
-local function make_rng(seed)
-    if not seed then
-        seed = os.time() + math.floor(os.clock() * 100000)
-    end
-    seed = seed % 2147483647
-    if seed == 0 then seed = 1 end
-    local s = seed
-    local self = {}
-    function self:next()
-        s = (s * 16807) % 2147483647
-        return s
-    end
-    function self:byte()
-        return self:next() % 256
-    end
-    function self:int(lo, hi)
-        return lo + (self:next() % (hi - lo + 1))
-    end
-    function self:shuffle(tbl)
-        for i = #tbl, 2, -1 do
-            local j = self:int(1, i)
-            tbl[i], tbl[j] = tbl[j], tbl[i]
-        end
-        return tbl
-    end
-    return self
-end
-
---=====================================================================
--- SECTION 2: LEXER
---=====================================================================
-
-local KEYWORDS = {
-    ["and"]=true,["break"]=true,["do"]=true,["else"]=true,["elseif"]=true,
-    ["end"]=true,["false"]=true,["for"]=true,["function"]=true,["goto"]=true,
-    ["if"]=true,["in"]=true,["local"]=true,["nil"]=true,["not"]=true,
-    ["or"]=true,["repeat"]=true,["return"]=true,["then"]=true,["true"]=true,
-    ["until"]=true,["while"]=true,
-    ["continue"]=true,
-}
-
-local OPERATORS = {
-    ["+"]=true,["-"]=true,["*"]=true,["/"]=true,["%"]=true,["^"]=true,["#"]=true,
-    ["=="]=true,["~="]=true,["<="]=true,[">="]=true,["<"]=true,[">"]=true,["="]=true,
-    ["("]=true,[")"]=true,["{"]=true,["}"]=true,["["]=true,["]"]=true,
-    [";"]=true,[":"]=true,[","]=true,["."]=true,[".."]=true,["..."]=true,
-    ["&"]=true,["|"]=true,["~"]=true,["<<"]=true,[">>"]=true,["//"]=true,
-    ["+="]=true,["-="]=true,["*="]=true,["/="]=true,["%="]=true,["^="]=true,["..="]=true,["->"]=true,["::"]=true,
-}
-
-local function isdigit(c) return c >= "0" and c <= "9" end
-local function isalpha(c) return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_" end
-local function isalnum(c) return isalpha(c) or isdigit(c) end
-
-local Lexer = {}
-Lexer.__index = Lexer
-function Lexer.new(src)
-    return setmetatable({src=src, pos=1, len=#src, line=1, tokens={}}, Lexer)
-end
-function Lexer:peek(off) return self.src:sub(self.pos + (off or 0), self.pos + (off or 0)) end
-function Lexer:advance(n)
-    n = n or 1
-    for _=1,n do
-        if self.src:sub(self.pos,self.pos) == "\n" then self.line = self.line + 1 end
-        self.pos = self.pos + 1
-    end
-end
-function Lexer:add(t,v,line) self.tokens[#self.tokens+1] = {type=t, value=v, line=line or self.line} end
-
--- Iterative; one frame per string literal (prevents overflow on long strings)
-function Lexer:readString(q)
-    local startLine = self.line
-    self:advance()
-    local buf, n = {}, 0
-    local pos, src, len = self.pos, self.src, self.len
-    while pos <= len do
-        local c = src:sub(pos, pos)
-        if c == q then
-            self.pos = pos + 1
-            self:add("string", table.concat(buf), startLine)
-            return
-        end
-        if c == "\\" then
-            pos = pos + 1
-            local e = src:sub(pos, pos)
-            if e == "n" then buf[n+1] = "\n"; pos = pos + 1
-            elseif e == "t" then buf[n+1] = "\t"; pos = pos + 1
-            elseif e == "r" then buf[n+1] = "\r"; pos = pos + 1
-            elseif e == "\\" or e == "\"" or e == "'" then buf[n+1] = e; pos = pos + 1
-            elseif e == "\n" then buf[n+1] = "\n"; pos = pos + 1; self.line = self.line + 1
-            elseif e == "x" then
-                pos = pos + 1
-                buf[n+1] = string.char(tonumber(src:sub(pos, pos+1), 16) or 0)
-                pos = pos + 2
-            elseif e:match("%d") then
-                local num = ""
-                for _=1,3 do
-                    local d = src:sub(pos, pos)
-                    if d:match("%d") then num = num .. d; pos = pos + 1 else break end
-                end
-                buf[n+1] = string.char(tonumber(num) % 256)
-            else buf[n+1] = e; pos = pos + 1 end
-            n = n + 1
-        else
-            buf[n+1] = c; pos = pos + 1; n = n + 1
-        end
-    end
-    error("unterminated string at line " .. startLine)
-end
-
-function Lexer:readLong()
-    local startLine = self.line
-    local eqs=0
-    self:advance()
-    while self:peek()=="=" do eqs=eqs+1; self:advance() end
-    if self:peek() ~= "[" then error("bad long bracket at "..startLine) end
-    self:advance()
-    local close = "]"..string.rep("=",eqs).."]"
-    if self:peek()=="\n" then self:advance() end
-    local buf={}
-    while self.pos <= self.len do
-        if self.src:sub(self.pos, self.pos+#close-1) == close then
-            self:advance(#close); self:add("string", table.concat(buf), startLine); return
-        end
-        buf[#buf+1] = self:peek(); self:advance()
-    end
-    error("unterminated long string")
-end
-
-function Lexer:readNumber()
-    local start = self.pos
-    if self:peek()=="0" and (self:peek(1)=="x" or self:peek(1)=="X") then
-        self:advance(2)
-        while self.pos <= self.len and self:peek():match("[%x%.pP%+%-]") do self:advance() end
-    else
-        while self.pos <= self.len do
-            local c = self:peek()
-            if c:match("[%d%.eE]") then self:advance()
-            elseif (c=="+" or c=="-") and self.src:sub(self.pos-1,self.pos-1):match("[eE]") then self:advance()
-            else break end
-        end
-    end
-    self:add("number", tonumber(self.src:sub(start, self.pos-1)) or 0, self.line)
-end
-
-function Lexer:tokenize()
-    while self.pos <= self.len do
-        local c = self:peek()
-        if c=="\n" or c==" " or c=="\t" or c=="\r" then self:advance()
-        elseif c=="-" and self:peek(1)=="-" then
-            self:advance(2)
-            if self:peek()=="[" then
-                local save = self.pos
-                local eqs=0
-                while self:peek()=="=" do eqs=eqs+1; self:advance() end
-                if self:peek()=="[" then
-                    self:advance()
-                    local close="]"..string.rep("=",eqs).."]"
-                    while self.pos<=self.len do
-                        if self.src:sub(self.pos,self.pos+#close-1)==close then self:advance(#close); break end
-                        self:advance()
-                    end
-                else
-                    self.pos = save
-                    while self.pos<=self.len and self:peek()~="\n" do self:advance() end
-                end
-            else
-                while self.pos<=self.len and self:peek()~="\n" do self:advance() end
-            end
-        elseif c=="'" or c=="\"" then self:readString(c)
-        elseif c=="[" and (self:peek(1)=="[" or self:peek(1)=="=") then
-            local save = self.pos
-            local eqs=0
-            self:advance()
-            while self:peek()=="=" do eqs=eqs+1; self:advance() end
-            if self:peek()=="[" then self.pos = save; self:readLong()
-            else self.pos = save; self:advance(); self:add("op","[", self.line) end
-        elseif c:match("[0-9]") or (c=="." and self:peek(1):match("[0-9]")) then self:readNumber()
-        elseif isalpha(c) then
-            local s = self.pos
-            while self.pos<=self.len and isalnum(self:peek()) do self:advance() end
-            local w = self.src:sub(s,self.pos-1)
-            if KEYWORDS[w] then self:add("kw",w) else self:add("name",w) end
-        else
-            local three = self.src:sub(self.pos,self.pos+2)
-            local two = self.src:sub(self.pos,self.pos+1)
-            if OPERATORS[three] then self:add("op",three); self:advance(3)
-            elseif OPERATORS[two] then self:add("op",two); self:advance(2)
-            elseif OPERATORS[c] then self:add("op",c); self:advance()
-            else error(string.format("unexpected char %q at line %d", c, self.line)) end
-        end
-    end
-    self:add("eof","<eof>")
-    return self.tokens
-end
-
---=====================================================================
--- SECTION 3: PARSER
---=====================================================================
-
-local Parser = {}
-Parser.__index = Parser
-
-local binop_priority = {
-    ["or"]={1,1}, ["and"]={2,2},
-    ["<"]={3,3},[">"]={3,3},["<="]={3,3},[">="]={3,3},["~="]={3,3},["=="]={3,3},
-    ["|"]={4,4}, ["~"]={5,5}, ["&"]={6,6},
-    ["<<"]={7,7}, [">>"]={7,7},
-    [".."]={9,8},
-    ["+"]={10,10}, ["-"]={10,10},
-    ["*"]={11,11}, ["/"]={11,11}, ["//"]={11,11}, ["%"]={11,11},
-    ["^"]={14,13},
-}
-local unary_priority = 12
-
-function Parser.new(tokens) return setmetatable({tokens=tokens, pos=1}, Parser) end
-function Parser:peek(off) return self.tokens[self.pos + (off or 0)] end
-function Parser:next() local t=self.tokens[self.pos]; self.pos=self.pos+1; return t end
-function Parser:check(t, v)
-    local tk = self:peek()
-    if not tk or tk.type ~= t then return false end
-    if v ~= nil and tk.value ~= v then return false end
-    return true
-end
-function Parser:accept(t, v)
-    if self:check(t,v) then return self:next() end
-end
-function Parser:expect(t, v)
-    if self:check(t,v) then return self:next() end
-    local tk = self:peek()
-    error(string.format("expected %s%s got %s %q line %d", t, v and (" "..v) or "",
-        tk and tk.type or "?", tk and tostring(tk.value) or "", tk and tk.line or 0))
-end
-
-local stmtEnd = {["end"]=true,["else"]=true,["elseif"]=true,["until"]=true,["eof"]=true}
-
-function Parser:parseChunk()
-    local body = {}
-    while not self:check("eof") do
-        local s = self:parseStatement()
-        if s then body[#body+1] = s end
-    end
-    return {kind="Chunk", body=body}
-end
-
-function Parser:parseBlock(stops)
-    local body = {}
-    while true do
-        local t = self:peek()
-        if t.type=="eof" then break end
-        if t.type=="kw" and stops[t.value] then break end
-        if t.type=="kw" and t.value=="return" then
-            body[#body+1] = self:parseReturn(); break
-        end
-        local s = self:parseStatement()
-        if s then body[#body+1] = s end
-    end
-    return body
-end
-
-function Parser:parseStatement()
-    local t = self:peek()
-    if t.type=="op" and t.value==";" then self:next(); return nil end
-    if t.type=="kw" then
-        if t.value=="local" then return self:parseLocal() end
-        if t.value=="if" then return self:parseIf() end
-        if t.value=="while" then return self:parseWhile() end
-        if t.value=="repeat" then return self:parseRepeat() end
-        if t.value=="do" then
-            self:next()
-            local b = self:parseBlock({["end"]=true})
-            self:expect("kw","end")
-            return {kind="Do", body=b}
-        end
-        if t.value=="for" then return self:parseFor() end
-        if t.value=="function" then return self:parseFunctionDecl() end
-        if t.value=="break" then self:next(); return {kind="Break"} end
-        if t.value=="continue" then self:next(); return {kind="Continue"} end
-        if t.value=="goto" then
-            self:next()
-            return {kind="Goto", label=self:expect("name").value}
-        end
-        if t.value=="return" then return self:parseReturn() end
-    end
-    if t.type=="op" and t.value=="::" then
-        self:next()
-        local n = self:expect("name").value
-        self:expect("op","::")
-        return {kind="Label", name=n}
-    end
-
-    local expr = self:parseExpr()
-    if self:check("op","=") or self:check("op",",") then
-        local targets = {expr}
-        while self:accept("op",",") do targets[#targets+1] = self:parseExpr() end
-        self:expect("op","=")
-        local exprs = {self:parseExpr()}
-        while self:accept("op",",") do exprs[#exprs+1] = self:parseExpr() end
-        for _,tg in ipairs(targets) do
-            if tg.kind ~= "Name" and tg.kind ~= "Index" then
-                error("invalid assignment target at line "..tostring(t.line))
-            end
-        end
-        return {kind="Assign", targets=targets, exprs=exprs}
-    end
-    local compound = {["+="]="+",["-="]="-",["*="]="*",["/="]="/",["%="]="%",["^="]="^",["..="]=".."}
-    local t2 = self:peek()
-    if t2.type=="op" and compound[t2.value] then
-        self:next()
-        local rhs = self:parseExpr()
-        return {kind="Assign", targets={expr},
-                exprs={{kind="BinOp", op=compound[t2.value], l=expr, r=rhs}}}
-    end
-    if expr.kind=="CallExpr" or expr.kind=="MethodCall" then
-        return {kind="ExprStat", expr=expr}
-    end
-    error("unexpected statement at line "..tostring(t.line))
-end
-
-function Parser:parseReturn()
-    self:expect("kw","return")
-    local exprs = {}
-    if not (self:check("eof") or (self:peek().type=="kw" and stmtEnd[self:peek().value])
-            or self:check("op",";")) then
-        exprs[1] = self:parseExpr()
-        while self:accept("op",",") do exprs[#exprs+1] = self:parseExpr() end
-    end
-    self:accept("op",";")
-    return {kind="Return", exprs=exprs}
-end
-
-function Parser:parseLocal()
-    self:expect("kw","local")
-    if self:check("kw","function") then
-        self:next()
-        local n = self:expect("name").value
-        local f = self:parseFunctionBody()
-        return {kind="LocalFunction", name=n, func=f}
-    end
-    local names = {self:expect("name").value}
-    while self:accept("op",",") do names[#names+1] = self:expect("name").value end
-    local exprs = {}
-    if self:accept("op","=") then
-        exprs[1] = self:parseExpr()
-        while self:accept("op",",") do exprs[#exprs+1] = self:parseExpr() end
-    end
-    return {kind="Local", names=names, exprs=exprs}
-end
-
-function Parser:parseIf()
-    self:expect("kw","if")
-    local clauses = {}
-    local c = self:parseExpr()
-    self:expect("kw","then")
-    clauses[1] = {cond=c, body=self:parseBlock({["elseif"]=true,["else"]=true,["end"]=true})}
-    while self:accept("kw","elseif") do
-        local c2 = self:parseExpr()
-        self:expect("kw","then")
-        clauses[#clauses+1] = {cond=c2, body=self:parseBlock({["elseif"]=true,["else"]=true,["end"]=true})}
-    end
-    local orelse = nil
-    if self:accept("kw","else") then orelse = self:parseBlock({["end"]=true}) end
-    self:expect("kw","end")
-    return {kind="If", clauses=clauses, orelse=orelse}
-end
-
-function Parser:parseWhile()
-    self:expect("kw","while")
-    local c = self:parseExpr()
-    self:expect("kw","do")
-    local b = self:parseBlock({["end"]=true})
-    self:expect("kw","end")
-    return {kind="While", cond=c, body=b}
-end
-
-function Parser:parseRepeat()
-    self:expect("kw","repeat")
-    local b = self:parseBlock({["until"]=true})
-    self:expect("kw","until")
-    return {kind="Repeat", body=b, cond=self:parseExpr()}
-end
-
-function Parser:parseFor()
-    self:expect("kw","for")
-    local first = self:expect("name").value
-    if self:check("op","=") then
-        self:next()
-        local from = self:parseExpr()
-        self:expect("op",",")
-        local to = self:parseExpr()
-        local step = nil
-        if self:accept("op",",") then step = self:parseExpr() end
-        self:expect("kw","do")
-        local b = self:parseBlock({["end"]=true})
-        self:expect("kw","end")
-        return {kind="NumFor", var=first, from=from, to=to, step=step, body=b}
-    end
-    local names = {first}
-    while self:accept("op",",") do names[#names+1] = self:expect("name").value end
-    self:expect("kw","in")
-    local exprs = {self:parseExpr()}
-    while self:accept("op",",") do exprs[#exprs+1] = self:parseExpr() end
-    self:expect("kw","do")
-    local b = self:parseBlock({["end"]=true})
-    self:expect("kw","end")
-    return {kind="GenFor", names=names, exprs=exprs, body=b}
-end
-
-function Parser:parseFunctionDecl()
-    self:expect("kw","function")
-    local name = {kind="Name", name=self:expect("name").value}
-    while self:check("op",".") do
-        self:next()
-        local fld = self:expect("name").value
-        name = {kind="Index", obj=name, key={kind="String", v=fld}}
-    end
-    local method = false
-    if self:accept("op",":") then
-        method = true
-        local fld = self:expect("name").value
-        name = {kind="Index", obj=name, key={kind="String", v=fld}}
-    end
-    return {kind="FunctionDecl", name=name, func=self:parseFunctionBody(method)}
-end
-
-function Parser:parseFunctionBody(isMethod)
-    self:expect("op","(")
-    local params = {}
-    if isMethod then params[#params+1] = "self" end
-    local isVararg = false
-    if not self:check("op",")") then
-        repeat
-            if self:check("op","...") then self:next(); isVararg = true; break end
-            params[#params+1] = self:expect("name").value
-        until not self:accept("op",",")
-    end
-    self:expect("op",")")
-    local body = self:parseBlock({["end"]=true})
-    self:expect("kw","end")
-    return {kind="Function", params=params, isVararg=isVararg, body=body}
-end
-
-function Parser:parseExpr(limit)
-    limit = limit or 0
-    local e
-    local t = self:peek()
-    if (t.type=="op" and (t.value=="-" or t.value=="#" or t.value=="~"))
-        or (t.type=="kw" and t.value=="not") then
-        self:next()
-        e = {kind="UnOp", op=t.value, e=self:parseExpr(unary_priority)}
-    else
-        e = self:parseSimpleExpr()
-    end
-    while true do
-        local op = self:peek()
-        local opv
-        if op.type=="op" then opv = op.value
-        elseif op.type=="kw" and (op.value=="and" or op.value=="or") then opv = op.value
-        else break end
-        local prio = binop_priority[opv]
-        if not prio or prio[1] <= limit then break end
-        self:next()
-        e = {kind="BinOp", op=opv, l=e, r=self:parseExpr(prio[2])}
-    end
-    return e
-end
-
-function Parser:parseSimpleExpr()
-    local t = self:peek()
-    if t.type=="number" then self:next(); return {kind="Number", v=t.value} end
-    if t.type=="string" then self:next(); return {kind="String", v=t.value} end
-    if t.type=="kw" then
-        if t.value=="nil" then self:next(); return {kind="Nil"} end
-        if t.value=="true" then self:next(); return {kind="True"} end
-        if t.value=="false" then self:next(); return {kind="False"} end
-        if t.value=="function" then self:next(); return self:parseFunctionBody(false) end
-    end
-    if t.type=="op" and t.value=="..." then self:next(); return {kind="Vararg"} end
-    if t.type=="op" and t.value=="{" then return self:parseTable() end
-    if t.type=="op" and t.value=="(" then
-        self:next()
-        local e = self:parseExpr()
-        self:expect("op",")")
-        return {kind="Paren", e=e}
-    end
-    if t.type=="name" then
-        self:next()
-        local e = {kind="Name", name=t.value}
-        while true do
-            local s = self:peek()
-            if s.type=="op" and s.value=="." then
-                self:next()
-                e = {kind="Index", obj=e, key={kind="String", v=self:expect("name").value}}
-            elseif s.type=="op" and s.value=="[" then
-                self:next()
-                local k = self:parseExpr()
-                self:expect("op","]")
-                e = {kind="Index", obj=e, key=k}
-            elseif s.type=="op" and s.value==":" then
-                self:next()
-                local m = self:expect("name").value
-                e = {kind="MethodCall", obj=e, name=m, args=self:parseArgs()}
-            elseif s.type=="op" and (s.value=="(" or s.value=="{") then
-                e = {kind="CallExpr", fn=e, args=self:parseArgs()}
-            elseif s.type=="string" then
-                self:next()
-                e = {kind="CallExpr", fn=e, args={{kind="String", v=s.value}}}
-            else break end
-        end
-        return e
-    end
-    error(string.format("unexpected %s %q line %d", t.type, tostring(t.value), t.line or 0))
-end
-
-function Parser:parseArgs()
-    local t = self:peek()
-    if t.type=="string" then self:next(); return {{kind="String", v=t.value}} end
-    if t.type=="op" and t.value=="{" then return {self:parseTable()} end
-    if t.type=="op" and t.value=="(" then
-        self:next()
-        local args = {}
-        if not self:check("op",")") then
-            args[1] = self:parseExpr()
-            while self:accept("op",",") do args[#args+1] = self:parseExpr() end
-        end
-        self:expect("op",")")
-        return args
-    end
-    error("expected args at line "..tostring(t.line))
-end
-
-function Parser:parseTable()
-    self:expect("op","{")
-    local fields = {}
-    while not self:check("op","}") do
-        if self:check("op","[") then
-            self:next()
-            local k = self:parseExpr()
-            self:expect("op","]")
-            self:expect("op","=")
-            fields[#fields+1] = {ftype="expr", k=k, v=self:parseExpr()}
-        elseif self:check("name") and self:peek(1) and self:peek(1).type=="op" and self:peek(1).value=="=" then
-            local k = self:next().value
-            self:next()
-            fields[#fields+1] = {ftype="named", k=k, v=self:parseExpr()}
-        else
-            fields[#fields+1] = {ftype="pos", v=self:parseExpr()}
-        end
-        if not (self:accept("op",",") or self:accept("op",";")) then break end
-    end
-    self:expect("op","}")
-    return {kind="Table", fields=fields}
-end
-
---=====================================================================
--- SECTION 4: MACRO REGISTRY + RESERVED CHECK
---=====================================================================
-
-local RESERVED_PREFIX = "CFS"
-
-local MACRO_FUNCS = {
-    CFS_ENCSTR=true, CFS_STRENC=true,
-    CFS_ENCBUF=true, CFS_BUFENC=true,
-    CFS_ENCNUM=true,
-    CFS_ENCFUNC=true, CFS_FUNCENC=true,
-    CFS_CRASH=true,
-    CFS_STACKALLOC=true,
-    CFS_PRECHECK=true,
-    CFS_REWRITE=true,
-}
-local MACRO_VALUES = { CFS_OBFUSCATED=true }
-local MACRO_ATTRS  = { CFS_NO_VIRTUALIZE=true }
-
-local ALL_KNOWN = {}
-for k in pairs(MACRO_FUNCS) do ALL_KNOWN[k]=true end
-for k in pairs(MACRO_VALUES) do ALL_KNOWN[k]=true end
-for k in pairs(MACRO_ATTRS) do ALL_KNOWN[k]=true end
-
-local function isConstantExpr(e)
-    if not e then return false end
-    local k = e.kind
-    if k=="Number" or k=="String" or k=="True" or k=="False" or k=="Nil" then return true end
-    if k=="Paren" then return isConstantExpr(e.e) end
-    if k=="UnOp" and (e.op=="-" or e.op=="~") then return isConstantExpr(e.e) end
-    if k=="BinOp" then return isConstantExpr(e.l) and isConstantExpr(e.r) end
-    if k=="Table" then
-        for _,fld in ipairs(e.fields) do
-            if fld.ftype=="expr" and not isConstantExpr(fld.k) then return false end
-            if not isConstantExpr(fld.v) then return false end
-        end
-        return true
-    end
-    return false
-end
-
-local function evalConst(e)
-    local k = e.kind
-    if k=="Number" then return e.v end
-    if k=="String" then return e.v end
-    if k=="True" then return true end
-    if k=="False" then return false end
-    if k=="Nil" then return nil end
-    if k=="Paren" then return evalConst(e.e) end
-    if k=="UnOp" then
-        local v = evalConst(e.e)
-        if e.op=="-" then return -v end
-        if e.op=="~" then return -v-1 end
-    end
-    if k=="BinOp" then
-        local l = evalConst(e.l); local r = evalConst(e.r)
-        local op = e.op
-        if op=="+" then return l+r elseif op=="-" then return l-r
-        elseif op=="*" then return l*r elseif op=="/" then return l/r
-        elseif op=="%" then return l%r elseif op=="^" then return l^r
-        elseif op==".." then return tostring(l)..tostring(r)
-        elseif op=="==" then return l==r elseif op=="~=" then return l~=r
-        elseif op=="<" then return l<r elseif op=="<=" then return l<=r
-        elseif op==">" then return l>r elseif op==">=" then return l>=r
-        elseif op=="and" then return l and r elseif op=="or" then return l or r
-        end
-    end
-    if k=="Table" then return {} end
-    error("not a constant expression")
-end
-
-local function isHex64(s)
-    if type(s) ~= "string" then return false end
-    if #s == 66 and s:sub(1,1)=="{" and s:sub(-1)=="}" then s = s:sub(2,-2) end
-    if #s ~= 64 then return false end
-    return s:match("^[0-9a-fA-F]+$") ~= nil
-end
-
-local function check_reserved(ast)
-    local function walk(node)
-        if type(node) ~= "table" then return end
-        if node.kind == "Name" then
-            local n = node.name
-            if n:sub(1,#RESERVED_PREFIX)==RESERVED_PREFIX and not ALL_KNOWN[n] then
-                error(string.format("reserved identifier %q (CFS prefix) used outside a known macro/attribute", n))
-            end
-        end
-        if node.kind == "CallExpr" and node.fn.kind == "Name" then
-            local fn = node.fn.name
-            if MACRO_VALUES[fn] then
-                error(string.format("%s is a boolean value, not a function; cannot call it", fn))
-            end
-            if fn:sub(1,#RESERVED_PREFIX)==RESERVED_PREFIX and not MACRO_FUNCS[fn] then
-                error(string.format("unknown CFS macro or attribute %q", fn))
-            end
-        end
-        for k, v in pairs(node) do
-            if k ~= "kind" and type(v) == "table" then
-                if v.kind then walk(v)
-                else
-                    for _, x in ipairs(v) do
-                        if type(x)=="table" then
-                            if x.kind then walk(x)
-                            elseif x.cond then
-                                walk(x.cond)
-                                if x.body then for _,b in ipairs(x.body) do walk(b) end end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    walk(ast)
-end
-
---=====================================================================
--- SECTION 4b: JUNK CODE INJECTION (AST pass)
---=====================================================================
-
-local Junk = {}
-
-local function randIdent(rng)
-    local letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    local name = ""
-    for _=1,rng:int(6,12) do
-        local idx = rng:int(1, #letters)
-        name = name .. letters:sub(idx, idx)
-    end
-    return "__" .. name
-end
-
-local function genJunk(rng, depth)
-    local choice = rng:int(1, 5)
-    if choice == 1 then
-        return {kind="Local", names={randIdent(rng)}, exprs={{kind="Number", v=rng:int(1,9999)}}}
-    elseif choice == 2 then
-        return {kind="Local", names={randIdent(rng)},
-                exprs={{kind="String", v=randIdent(rng)}}}
-    elseif choice == 3 and depth < 2 then
-        local inner = {}
-        for _=1,rng:int(1,3) do inner[#inner+1] = genJunk(rng, depth+1) end
-        return {kind="If",
-                clauses={{cond={kind="False"}, body=inner}},
-                orelse=nil}
-    elseif choice == 4 and depth < 2 then
-        local inner = {}
-        for _=1,rng:int(1,2) do inner[#inner+1] = genJunk(rng, depth+1) end
-        return {kind="While", cond={kind="False"}, body=inner}
-    else
-        local n = randIdent(rng)
-        return {kind="Do", body={
-            {kind="Local", names={n}, exprs={{kind="Number", v=0}}},
-            {kind="Assign", targets={{kind="Name", name=n}},
-             exprs={{kind="BinOp", op="+",
-                     l={kind="Name", name=n},
-                     r={kind="Number", v=rng:int(1,99)}}}},
-        }}
-    end
-end
-
-function Junk.inject(ast, rng, density)
-    density = density or 1
-    local processStmtList
-    local walk
-
-    processStmtList = function(list)
-        if type(list) ~= "table" or #list == 0 then return end
-        if type(list[1]) ~= "table" or not list[1].kind then return end
-        local newList = {}
-        for _, s in ipairs(list) do
-            if rng:int(1, 10) <= density then
-                newList[#newList+1] = genJunk(rng, 0)
-            end
-            newList[#newList+1] = s
-        end
-        for i = #list, 1, -1 do list[i] = nil end
-        for i = 1, #newList do list[i] = newList[i] end
-        for _, s in ipairs(list) do walk(s) end
-    end
-
-    walk = function(node)
-        if type(node) ~= "table" or not node.kind then return end
-        local k = node.kind
-        if k == "If" then
-            for _, clause in ipairs(node.clauses) do
-                walk(clause.cond)
-                processStmtList(clause.body)
-            end
-            if node.orelse then processStmtList(node.orelse) end
-        elseif k == "While" or k == "Repeat" or k == "NumFor" or k == "GenFor" then
-            if node.cond then walk(node.cond) end
-            if node.from then walk(node.from) end
-            if node.to then walk(node.to) end
-            if node.step then walk(node.step) end
-            if node.exprs then for _, e in ipairs(node.exprs) do walk(e) end end
-            processStmtList(node.body)
-        elseif k == "Do" then
-            processStmtList(node.body)
-        elseif k == "Function" then
-            processStmtList(node.body)
-        elseif k == "LocalFunction" or k == "FunctionDecl" then
-            if node.func and node.func.body then processStmtList(node.func.body) end
-        elseif k == "Local" or k == "Assign" or k == "Return" then
-            if node.exprs then for _, e in ipairs(node.exprs) do walk(e) end end
-            if node.targets then for _, t in ipairs(node.targets) do walk(t) end end
-        elseif k == "ExprStat" then
-            walk(node.expr)
-        elseif k == "BinOp" or k == "UnOp" or k == "Paren" then
-            if node.l then walk(node.l) end
-            if node.r then walk(node.r) end
-            if node.e then walk(node.e) end
-        elseif k == "Index" then
-            walk(node.obj)
-            walk(node.key)
-        elseif k == "CallExpr" then
-            walk(node.fn)
-            for _, a in ipairs(node.args) do walk(a) end
-        elseif k == "MethodCall" then
-            walk(node.obj)
-            for _, a in ipairs(node.args) do walk(a) end
-        elseif k == "Table" then
-            for _, fld in ipairs(node.fields) do
-                if fld.k then walk(fld.k) end
-                walk(fld.v)
-            end
-        end
-    end
-
-    if ast.kind == "Chunk" then
-        processStmtList(ast.body)
-    else
-        walk(ast)
-    end
-    return ast
-end
-
---=====================================================================
--- SECTION 4c: CONTROL FLOW FLATTENING (AST pass)
---=====================================================================
-
-local Flatten = {}
-
-local function containsControl(stmts)
-    for _, s in ipairs(stmts) do
-        local k = s.kind
-        if k=="Break" or k=="Continue" or k=="Return" or k=="Goto" or k=="Label" then return true end
-        if k=="While" or k=="Repeat" or k=="NumFor" or k=="GenFor" then
-            if containsControl(s.body) then return true end
-        end
-        if k=="If" then
-            for _, c in ipairs(s.clauses) do
-                if containsControl(c.body) then return true end
-            end
-            if s.orelse and containsControl(s.orelse) then return true end
-        end
-    end
-    return false
-end
-
-local function flattenBody(rng, stmts)
-    local out = {}
-    local run = {}
-    local function flushRun()
-        if #run == 0 then return end
-        if #run < 2 then
-            for _, s in ipairs(run) do out[#out+1] = s end
-            run = {}
-            return
-        end
-        local stateVar = randIdent(rng)
-        local stateInit = rng:int(100, 999)
-        local stateAssigns = {}
-        for i=1,#run do stateAssigns[i] = stateInit + i end
-        local dispatch = {}
-        dispatch[#dispatch+1] = {
-            kind="Local", names={stateVar},
-            exprs={{kind="Number", v=stateInit}}
+  //=====================================================================
+  // SECTION 1: RNG
+  //=====================================================================
+  function makeRng(seed) {
+    if (seed == null || Number.isNaN(seed)) {
+      seed = Math.floor(Date.now() / 1000) + Math.floor(performance.now() * 100);
+    }
+    seed = Math.floor(seed) % 2147483647;
+    if (seed === 0) seed = 1;
+    let s = seed;
+    return {
+      next() { s = (s * 16807) % 2147483647; return s; },
+      byte() { return this.next() % 256; },
+      int(lo, hi) { return lo + (this.next() % (hi - lo + 1)); },
+      shuffle(arr) {
+        for (let i = arr.length - 1; i >= 1; i--) {
+          const j = this.int(0, i);
+          const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
         }
-        local whileBody = {}
-        for i, s in ipairs(run) do
-            local body = {s}
-            if i < #run then
-                body[#body+1] = {kind="Assign", targets={{kind="Name", name=stateVar}},
-                                 exprs={{kind="Number", v=stateAssigns[i+1]}}}
-            else
-                body[#body+1] = {kind="Break"}
-            end
-            whileBody[#whileBody+1] = {kind="If",
-                clauses={{cond={kind="BinOp", op="==",
-                                l={kind="Name", name=stateVar},
-                                r={kind="Number", v=stateAssigns[i]}},
-                          body=body}},
-                orelse=nil}
-        end
-        dispatch[#dispatch+1] = {kind="While", cond={kind="True"}, body=whileBody}
-        for _, s in ipairs(dispatch) do out[#out+1] = s end
-        run = {}
-    end
-    for _, s in ipairs(stmts) do
-        local k = s.kind
-        if k=="LocalFunction" or k=="FunctionDecl"
-           or k=="Break" or k=="Continue" or k=="Return" or k=="Goto" or k=="Label" then
-            flushRun()
-            out[#out+1] = s
-        else
-            run[#run+1] = s
-        end
-    end
-    flushRun()
-    return out
-end
+        return arr;
+      }
+    };
+  }
 
-function Flatten.apply(ast, rng)
-    local walk
-    local processStmtList
+  //=====================================================================
+  // SECTION 2: LEXER
+  //=====================================================================
+  const KEYWORDS = new Set([
+    "and","break","do","else","elseif","end","false","for","function","goto",
+    "if","in","local","nil","not","or","repeat","return","then","true",
+    "until","while","continue"
+  ]);
 
-    processStmtList = function(list)
-        if type(list) ~= "table" or #list == 0 then return end
-        if type(list[1]) ~= "table" or not list[1].kind then return end
-        for _, s in ipairs(list) do walk(s) end
-        if not containsControl(list) then
-            local newList = flattenBody(rng, list)
-            for i = #list, 1, -1 do list[i] = nil end
-            for i = 1, #newList do list[i] = newList[i] end
-            for _, s in ipairs(list) do walk(s) end
-        end
-    end
+  const OP3 = new Set(["..."]);
+  const OP2 = new Set([
+    "==","~=","<=",">=","..","::","<<",">>","//",
+    "+=","-=","*=","/=","%=","^=","..=","->"
+  ]);
+  const OP1 = new Set("+-*/%^#<>=(){}[];:,.&|~");
 
-    walk = function(node)
-        if type(node) ~= "table" or not node.kind then return end
-        local k = node.kind
-        if k == "If" then
-            for _, clause in ipairs(node.clauses) do
-                walk(clause.cond)
-                processStmtList(clause.body)
-            end
-            if node.orelse then processStmtList(node.orelse) end
-        elseif k == "While" or k == "Repeat" or k == "NumFor" or k == "GenFor" then
-            if node.cond then walk(node.cond) end
-            if node.from then walk(node.from) end
-            if node.to then walk(node.to) end
-            if node.step then walk(node.step) end
-            if node.exprs then for _, e in ipairs(node.exprs) do walk(e) end end
-            processStmtList(node.body)
-        elseif k == "Do" then
-            processStmtList(node.body)
-        elseif k == "Function" then
-            processStmtList(node.body)
-        elseif k == "LocalFunction" or k == "FunctionDecl" then
-            if node.func and node.func.body then processStmtList(node.func.body) end
-        elseif k == "Local" or k == "Assign" or k == "Return" then
-            if node.exprs then for _, e in ipairs(node.exprs) do walk(e) end end
-            if node.targets then for _, t in ipairs(node.targets) do walk(t) end end
-        elseif k == "ExprStat" then
-            walk(node.expr)
-        elseif k == "BinOp" or k == "UnOp" or k == "Paren" then
-            if node.l then walk(node.l) end
-            if node.r then walk(node.r) end
-            if node.e then walk(node.e) end
-        elseif k == "Index" then
-            walk(node.obj)
-            walk(node.key)
-        elseif k == "CallExpr" then
-            walk(node.fn)
-            for _, a in ipairs(node.args) do walk(a) end
-        elseif k == "MethodCall" then
-            walk(node.obj)
-            for _, a in ipairs(node.args) do walk(a) end
-        elseif k == "Table" then
-            for _, fld in ipairs(node.fields) do
-                if fld.k then walk(fld.k) end
-                walk(fld.v)
-            end
-        end
-    end
+  function isdigit(c) { return c >= "0" && c <= "9"; }
+  function isalpha(c) { return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_"; }
+  function isalnum(c) { return isalpha(c) || isdigit(c); }
+  function isspace(c) { return c === " " || c === "\t" || c === "\n" || c === "\r"; }
 
-    if ast.kind == "Chunk" then
-        processStmtList(ast.body)
-    else
-        walk(ast)
-    end
-    return ast
-end
+  class Lexer {
+    constructor(src) {
+      this.src = src;
+      this.pos = 0;      // 0-based index
+      this.len = src.length;
+      this.line = 1;
+      this.tokens = [];
+    }
+    peek(off) { const p = this.pos + (off || 0); return p < this.len ? this.src.charAt(p) : ""; }
+    advance(n) {
+      n = n || 1;
+      for (let i = 0; i < n; i++) {
+        if (this.pos < this.len && this.src.charAt(this.pos) === "\n") this.line++;
+        this.pos++;
+      }
+    }
+    add(type, value, line) {
+      this.tokens.push({ type, value, line: line == null ? this.line : line });
+    }
 
---=====================================================================
--- SECTION 5: IR COMPILER
---=====================================================================
+    readString(q) {
+      const startLine = this.line;
+      this.advance();
+      const buf = [];
+      while (this.pos < this.len) {
+        const c = this.src.charAt(this.pos);
+        if (c === q) {
+          this.advance();
+          this.add("string", buf.join(""), startLine);
+          return;
+        }
+        if (c === "\\") {
+          this.advance();
+          const e = this.peek();
+          if (e === "n") { buf.push("\n"); this.advance(); }
+          else if (e === "t") { buf.push("\t"); this.advance(); }
+          else if (e === "r") { buf.push("\r"); this.advance(); }
+          else if (e === "\\" || e === "\"" || e === "'") { buf.push(e); this.advance(); }
+          else if (e === "\n") { buf.push("\n"); this.advance(); }
+          else if (e === "x") {
+            this.advance();
+            const h = this.src.substr(this.pos, 2);
+            this.advance(2);
+            buf.push(String.fromCharCode(parseInt(h, 16) || 0));
+          } else if (e >= "0" && e <= "9") {
+            let num = "";
+            for (let k = 0; k < 3; k++) {
+              const d = this.peek();
+              if (d >= "0" && d <= "9") { num += d; this.advance(); } else break;
+            }
+            buf.push(String.fromCharCode(parseInt(num, 10) % 256));
+          } else { buf.push(e); this.advance(); }
+        } else {
+          buf.push(c);
+          this.advance();
+        }
+      }
+      throw new Error("unterminated string at line " + startLine);
+    }
 
-local ISA = {
+    readLong() {
+      const startLine = this.line;
+      let eqs = 0;
+      this.advance();
+      while (this.peek() === "=") { eqs++; this.advance(); }
+      if (this.peek() !== "[") throw new Error("bad long bracket at " + startLine);
+      this.advance();
+      const close = "]" + "=".repeat(eqs) + "]";
+      if (this.peek() === "\n") this.advance();
+      const start = this.pos;
+      const idx = this.src.indexOf(close, start);
+      if (idx < 0) throw new Error("unterminated long string");
+      const body = this.src.substring(start, idx);
+      this.advance(idx - this.pos + close.length);
+      this.add("string", body, startLine);
+    }
+
+    readNumber() {
+      const start = this.pos;
+      if (this.peek() === "0" && (this.peek(1) === "x" || this.peek(1) === "X")) {
+        this.advance(2);
+        while (this.pos < this.len && /[0-9a-fA-F.pP+\-]/.test(this.peek())) this.advance();
+      } else {
+        while (this.pos < this.len) {
+          const c = this.peek();
+          if (/[0-9.eE]/.test(c)) this.advance();
+          else if ((c === "+" || c === "-") && /[eE]/.test(this.src.charAt(this.pos - 1))) this.advance();
+          else break;
+        }
+      }
+      const numStr = this.src.substring(start, this.pos);
+      this.add("number", parseFloat(numStr) || 0);
+    }
+
+    tokenize() {
+      while (this.pos < this.len) {
+        const c = this.peek();
+        if (isspace(c)) { this.advance(); continue; }
+        if (c === "-" && this.peek(1) === "-") {
+          this.advance(2);
+          if (this.peek() === "[") {
+            const save = this.pos;
+            let eqs = 0;
+            while (this.peek() === "=") { eqs++; this.advance(); }
+            if (this.peek() === "[") {
+              this.advance();
+              const close = "]" + "=".repeat(eqs) + "]";
+              const idx = this.src.indexOf(close, this.pos);
+              this.pos = idx >= 0 ? idx + close.length : this.len;
+            } else {
+              this.pos = save;
+              while (this.pos < this.len && this.peek() !== "\n") this.advance();
+            }
+          } else {
+            while (this.pos < this.len && this.peek() !== "\n") this.advance();
+          }
+          continue;
+        }
+        if (c === "'" || c === "\"") { this.readString(c); continue; }
+        if (c === "[" && (this.peek(1) === "[" || this.peek(1) === "=")) {
+          const save = this.pos;
+          this.advance();
+          while (this.peek() === "=") this.advance();
+          if (this.peek() === "[") { this.pos = save; this.readLong(); }
+          else { this.pos = save; this.advance(); this.add("op", "["); }
+          continue;
+        }
+        if (isdigit(c) || (c === "." && isdigit(this.peek(1)))) { this.readNumber(); continue; }
+        if (isalpha(c)) {
+          const s = this.pos;
+          while (this.pos < this.len && isalnum(this.peek())) this.advance();
+          const w = this.src.substring(s, this.pos);
+          this.add(KEYWORDS.has(w) ? "kw" : "name", w);
+          continue;
+        }
+        const three = this.src.substr(this.pos, 3);
+        const two = this.src.substr(this.pos, 2);
+        if (OP3.has(three)) { this.add("op", three); this.advance(3); }
+        else if (OP2.has(two)) { this.add("op", two); this.advance(2); }
+        else if (OP1.has(c)) { this.add("op", c); this.advance(); }
+        else throw new Error(`unexpected char ${JSON.stringify(c)} at line ${this.line}`);
+      }
+      this.add("eof", "<eof>");
+      return this.tokens;
+    }
+  }
+
+  //=====================================================================
+  // SECTION 3: PARSER
+  //=====================================================================
+  const BP = {
+    "or": [1,1], "and": [2,2],
+    "<": [3,3], ">": [3,3], "<=": [3,3], ">=": [3,3], "~=": [3,3], "==": [3,3],
+    "|": [4,4], "~": [5,5], "&": [6,6],
+    "<<": [7,7], ">>": [7,7],
+    "..": [9,8],
+    "+": [10,10], "-": [10,10],
+    "*": [11,11], "/": [11,11], "//": [11,11], "%": [11,11],
+    "^": [14,13],
+  };
+  const UNARY_PRIORITY = 12;
+  const STMT_END = new Set(["end","else","elseif","until","eof"]);
+
+  class Parser {
+    constructor(tokens) { this.tokens = tokens; this.pos = 0; }
+    peek(off) { return this.tokens[this.pos + (off || 0)]; }
+    next() { return this.tokens[this.pos++]; }
+    check(type, value) {
+      const t = this.peek();
+      if (!t || t.type !== type) return false;
+      if (value !== undefined && t.value !== value) return false;
+      return true;
+    }
+    accept(type, value) { return this.check(type, value) ? this.next() : null; }
+    expect(type, value) {
+      if (this.check(type, value)) return this.next();
+      const t = this.peek();
+      throw new Error(`expected ${type}${value ? " " + value : ""} got ${t ? t.type : "?"} ${t ? JSON.stringify(t.value) : ""} line ${t ? t.line : 0}`);
+    }
+
+    parseChunk() {
+      const body = [];
+      while (!this.check("eof")) {
+        const s = this.parseStatement();
+        if (s) body.push(s);
+      }
+      return { kind: "Chunk", body };
+    }
+
+    parseBlock(stops) {
+      const body = [];
+      while (true) {
+        const t = this.peek();
+        if (t.type === "eof") break;
+        if (t.type === "kw" && stops[t.value]) break;
+        if (t.type === "kw" && t.value === "return") {
+          body.push(this.parseReturn()); break;
+        }
+        const s = this.parseStatement();
+        if (s) body.push(s);
+      }
+      return body;
+    }
+
+    parseStatement() {
+      const t = this.peek();
+      if (t.type === "op" && t.value === ";") { this.next(); return null; }
+      if (t.type === "kw") {
+        const v = t.value;
+        if (v === "local") return this.parseLocal();
+        if (v === "if") return this.parseIf();
+        if (v === "while") return this.parseWhile();
+        if (v === "repeat") return this.parseRepeat();
+        if (v === "do") {
+          this.next();
+          const b = this.parseBlock({ end: true });
+          this.expect("kw", "end");
+          return { kind: "Do", body: b };
+        }
+        if (v === "for") return this.parseFor();
+        if (v === "function") return this.parseFunctionDecl();
+        if (v === "break") { this.next(); return { kind: "Break" }; }
+        if (v === "continue") { this.next(); return { kind: "Continue" }; }
+        if (v === "goto") {
+          this.next();
+          return { kind: "Goto", label: this.expect("name").value };
+        }
+        if (v === "return") return this.parseReturn();
+      }
+      if (t.type === "op" && t.value === "::") {
+        this.next();
+        const n = this.expect("name").value;
+        this.expect("op", "::");
+        return { kind: "Label", name: n };
+      }
+
+      const expr = this.parseExpr();
+      if (this.check("op", "=") || this.check("op", ",")) {
+        const targets = [expr];
+        while (this.accept("op", ",")) targets.push(this.parseExpr());
+        this.expect("op", "=");
+        const exprs = [this.parseExpr()];
+        while (this.accept("op", ",")) exprs.push(this.parseExpr());
+        for (const tg of targets) {
+          if (tg.kind !== "Name" && tg.kind !== "Index") {
+            throw new Error("invalid assignment target at line " + t.line);
+          }
+        }
+        return { kind: "Assign", targets, exprs };
+      }
+      const COMPOUND = { "+=": "+", "-=": "-", "*=": "*", "/=": "/", "%=": "%", "^=": "^", "..=": ".." };
+      const t2 = this.peek();
+      if (t2.type === "op" && COMPOUND[t2.value]) {
+        this.next();
+        return { kind: "Assign", targets: [expr],
+          exprs: [{ kind: "BinOp", op: COMPOUND[t2.value], l: expr, r: this.parseExpr() }] };
+      }
+      if (expr.kind === "CallExpr" || expr.kind === "MethodCall") {
+        return { kind: "ExprStat", expr };
+      }
+      throw new Error("unexpected statement at line " + t.line);
+    }
+
+    parseReturn() {
+      this.expect("kw", "return");
+      const exprs = [];
+      if (!(this.check("eof") ||
+            (this.peek().type === "kw" && STMT_END.has(this.peek().value)) ||
+            this.check("op", ";"))) {
+        exprs.push(this.parseExpr());
+        while (this.accept("op", ",")) exprs.push(this.parseExpr());
+      }
+      this.accept("op", ";");
+      return { kind: "Return", exprs };
+    }
+
+    parseLocal() {
+      this.expect("kw", "local");
+      if (this.check("kw", "function")) {
+        this.next();
+        const n = this.expect("name").value;
+        return { kind: "LocalFunction", name: n, func: this.parseFunctionBody() };
+      }
+      const names = [this.expect("name").value];
+      while (this.accept("op", ",")) names.push(this.expect("name").value);
+      const exprs = [];
+      if (this.accept("op", "=")) {
+        exprs.push(this.parseExpr());
+        while (this.accept("op", ",")) exprs.push(this.parseExpr());
+      }
+      return { kind: "Local", names, exprs };
+    }
+
+    parseIf() {
+      this.expect("kw", "if");
+      const clauses = [];
+      clauses.push({ cond: this.parseExpr() });
+      this.expect("kw", "then");
+      clauses[0].body = this.parseBlock({ elseif: true, else: true, end: true });
+      while (this.accept("kw", "elseif")) {
+        const c = { cond: this.parseExpr() };
+        this.expect("kw", "then");
+        c.body = this.parseBlock({ elseif: true, else: true, end: true });
+        clauses.push(c);
+      }
+      let orelse = null;
+      if (this.accept("kw", "else")) orelse = this.parseBlock({ end: true });
+      this.expect("kw", "end");
+      return { kind: "If", clauses, orelse };
+    }
+
+    parseWhile() {
+      this.expect("kw", "while");
+      const cond = this.parseExpr();
+      this.expect("kw", "do");
+      const body = this.parseBlock({ end: true });
+      this.expect("kw", "end");
+      return { kind: "While", cond, body };
+    }
+
+    parseRepeat() {
+      this.expect("kw", "repeat");
+      const body = this.parseBlock({ until: true });
+      this.expect("kw", "until");
+      return { kind: "Repeat", body, cond: this.parseExpr() };
+    }
+
+    parseFor() {
+      this.expect("kw", "for");
+      const first = this.expect("name").value;
+      if (this.check("op", "=")) {
+        this.next();
+        const from = this.parseExpr();
+        this.expect("op", ",");
+        const to = this.parseExpr();
+        let step = null;
+        if (this.accept("op", ",")) step = this.parseExpr();
+        this.expect("kw", "do");
+        const body = this.parseBlock({ end: true });
+        this.expect("kw", "end");
+        return { kind: "NumFor", var: first, from, to, step, body };
+      }
+      const names = [first];
+      while (this.accept("op", ",")) names.push(this.expect("name").value);
+      this.expect("kw", "in");
+      const exprs = [this.parseExpr()];
+      while (this.accept("op", ",")) exprs.push(this.parseExpr());
+      this.expect("kw", "do");
+      const body = this.parseBlock({ end: true });
+      this.expect("kw", "end");
+      return { kind: "GenFor", names, exprs, body };
+    }
+
+    parseFunctionDecl() {
+      this.expect("kw", "function");
+      let name = { kind: "Name", name: this.expect("name").value };
+      while (this.check("op", ".")) {
+        this.next();
+        name = { kind: "Index", obj: name, key: { kind: "String", v: this.expect("name").value } };
+      }
+      let method = false;
+      if (this.accept("op", ":")) {
+        method = true;
+        name = { kind: "Index", obj: name, key: { kind: "String", v: this.expect("name").value } };
+      }
+      return { kind: "FunctionDecl", name, func: this.parseFunctionBody(method) };
+    }
+
+    parseFunctionBody(isMethod) {
+      this.expect("op", "(");
+      const params = isMethod ? ["self"] : [];
+      let isVararg = false;
+      if (!this.check("op", ")")) {
+        do {
+          if (this.check("op", "...")) { this.next(); isVararg = true; break; }
+          params.push(this.expect("name").value);
+        } while (this.accept("op", ","));
+      }
+      this.expect("op", ")");
+      const body = this.parseBlock({ end: true });
+      this.expect("kw", "end");
+      return { kind: "Function", params, isVararg, body };
+    }
+
+    parseExpr(limit) {
+      limit = limit || 0;
+      let e;
+      const t = this.peek();
+      if ((t.type === "op" && (t.value === "-" || t.value === "#" || t.value === "~")) ||
+          (t.type === "kw" && t.value === "not")) {
+        this.next();
+        e = { kind: "UnOp", op: t.value, e: this.parseExpr(UNARY_PRIORITY) };
+      } else {
+        e = this.parseSimpleExpr();
+      }
+      while (true) {
+        const op = this.peek();
+        let opv;
+        if (op.type === "op") opv = op.value;
+        else if (op.type === "kw" && (op.value === "and" || op.value === "or")) opv = op.value;
+        else break;
+        const prio = BP[opv];
+        if (!prio || prio[0] <= limit) break;
+        this.next();
+        e = { kind: "BinOp", op: opv, l: e, r: this.parseExpr(prio[1]) };
+      }
+      return e;
+    }
+
+    parseSimpleExpr() {
+      const t = this.peek();
+      if (t.type === "number") { this.next(); return { kind: "Number", v: t.value }; }
+      if (t.type === "string") { this.next(); return { kind: "String", v: t.value }; }
+      if (t.type === "kw") {
+        if (t.value === "nil") { this.next(); return { kind: "Nil" }; }
+        if (t.value === "true") { this.next(); return { kind: "True" }; }
+        if (t.value === "false") { this.next(); return { kind: "False" }; }
+        if (t.value === "function") { this.next(); return this.parseFunctionBody(false); }
+      }
+      if (t.type === "op" && t.value === "...") { this.next(); return { kind: "Vararg" }; }
+      if (t.type === "op" && t.value === "{") return this.parseTable();
+      if (t.type === "op" && t.value === "(") {
+        this.next();
+        const e = this.parseExpr();
+        this.expect("op", ")");
+        return { kind: "Paren", e };
+      }
+      if (t.type === "name") {
+        this.next();
+        let e = { kind: "Name", name: t.value };
+        while (true) {
+          const s = this.peek();
+          if (s.type === "op" && s.value === ".") {
+            this.next();
+            e = { kind: "Index", obj: e, key: { kind: "String", v: this.expect("name").value } };
+          } else if (s.type === "op" && s.value === "[") {
+            this.next();
+            const k = this.parseExpr();
+            this.expect("op", "]");
+            e = { kind: "Index", obj: e, key: k };
+          } else if (s.type === "op" && s.value === ":") {
+            this.next();
+            e = { kind: "MethodCall", obj: e, name: this.expect("name").value, args: this.parseArgs() };
+          } else if (s.type === "op" && (s.value === "(" || s.value === "{")) {
+            e = { kind: "CallExpr", fn: e, args: this.parseArgs() };
+          } else if (s.type === "string") {
+            this.next();
+            e = { kind: "CallExpr", fn: e, args: [{ kind: "String", v: s.value }] };
+          } else break;
+        }
+        return e;
+      }
+      throw new Error(`unexpected ${t.type} ${JSON.stringify(t.value)} line ${t.line}`);
+    }
+
+    parseArgs() {
+      const t = this.peek();
+      if (t.type === "string") { this.next(); return [{ kind: "String", v: t.value }]; }
+      if (t.type === "op" && t.value === "{") return [this.parseTable()];
+      if (t.type === "op" && t.value === "(") {
+        this.next();
+        const args = [];
+        if (!this.check("op", ")")) {
+          args.push(this.parseExpr());
+          while (this.accept("op", ",")) args.push(this.parseExpr());
+        }
+        this.expect("op", ")");
+        return args;
+      }
+      throw new Error("expected args at line " + t.line);
+    }
+
+    parseTable() {
+      this.expect("op", "{");
+      const fields = [];
+      while (!this.check("op", "}")) {
+        if (this.check("op", "[")) {
+          this.next();
+          const k = this.parseExpr();
+          this.expect("op", "]");
+          this.expect("op", "=");
+          fields.push({ ftype: "expr", k, v: this.parseExpr() });
+        } else if (this.check("name") && this.peek(1) && this.peek(1).type === "op" && this.peek(1).value === "=") {
+          const k = this.next().value;
+          this.next();
+          fields.push({ ftype: "named", k, v: this.parseExpr() });
+        } else {
+          fields.push({ ftype: "pos", v: this.parseExpr() });
+        }
+        if (!(this.accept("op", ",") || this.accept("op", ";"))) break;
+      }
+      this.expect("op", "}");
+      return { kind: "Table", fields };
+    }
+  }
+
+  //=====================================================================
+  // SECTION 4: MACROS + RESERVED
+  //=====================================================================
+  const RESERVED_PREFIX = "CFS";
+  const MACRO_FUNCS = new Set([
+    "CFS_ENCSTR","CFS_STRENC","CFS_ENCBUF","CFS_BUFENC","CFS_ENCNUM",
+    "CFS_ENCFUNC","CFS_FUNCENC","CFS_CRASH","CFS_STACKALLOC",
+    "CFS_PRECHECK","CFS_REWRITE"
+  ]);
+  const MACRO_VALUES = new Set(["CFS_OBFUSCATED"]);
+  const MACRO_ATTRS = new Set(["CFS_NO_VIRTUALIZE"]);
+  const ALL_KNOWN = new Set([...MACRO_FUNCS, ...MACRO_VALUES, ...MACRO_ATTRS]);
+
+  function isConstantExpr(e) {
+    if (!e) return false;
+    const k = e.kind;
+    if (k === "Number" || k === "String" || k === "True" || k === "False" || k === "Nil") return true;
+    if (k === "Paren") return isConstantExpr(e.e);
+    if (k === "UnOp" && (e.op === "-" || e.op === "~")) return isConstantExpr(e.e);
+    if (k === "BinOp") return isConstantExpr(e.l) && isConstantExpr(e.r);
+    if (k === "Table") {
+      for (const f of e.fields) {
+        if (f.ftype === "expr" && !isConstantExpr(f.k)) return false;
+        if (!isConstantExpr(f.v)) return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function evalConst(e) {
+    const k = e.kind;
+    if (k === "Number" || k === "String") return e.v;
+    if (k === "True") return true;
+    if (k === "False") return false;
+    if (k === "Nil") return null;
+    if (k === "Paren") return evalConst(e.e);
+    if (k === "UnOp") {
+      const v = evalConst(e.e);
+      if (e.op === "-") return -v;
+      return -v - 1;
+    }
+    if (k === "BinOp") {
+      const l = evalConst(e.l), r = evalConst(e.r);
+      switch (e.op) {
+        case "+": return l + r; case "-": return l - r;
+        case "*": return l * r; case "/": return l / r;
+        case "%": return l % r; case "^": return Math.pow(l, r);
+        case "..": return String(l) + String(r);
+        case "==": return l === r; case "~=": return l !== r;
+        case "<": return l < r; case "<=": return l <= r;
+        case ">": return l > r; case ">=": return l >= r;
+        case "and": return l && r; case "or": return l || r;
+      }
+    }
+    if (k === "Table") return {};
+    throw new Error("not a constant expression");
+  }
+
+  function isHex64(s) {
+    if (typeof s !== "string") return false;
+    if (s.length === 66 && s.charAt(0) === "{" && s.charAt(s.length - 1) === "}") s = s.substring(1, s.length - 1);
+    return s.length === 64 && /^[0-9a-fA-F]+$/.test(s);
+  }
+
+  function checkReserved(ast) {
+    function walk(n) {
+      if (!n || typeof n !== "object") return;
+      if (n.kind === "Name") {
+        const x = n.name;
+        if (x.startsWith(RESERVED_PREFIX) && !ALL_KNOWN.has(x)) {
+          throw new Error(`reserved identifier ${JSON.stringify(x)} (CFS prefix) used outside a known macro/attribute`);
+        }
+      }
+      if (n.kind === "CallExpr" && n.fn.kind === "Name") {
+        const f = n.fn.name;
+        if (MACRO_VALUES.has(f)) throw new Error(f + " is a boolean value, not a function; cannot call it");
+        if (f.startsWith(RESERVED_PREFIX) && !MACRO_FUNCS.has(f)) {
+          throw new Error("unknown CFS macro or attribute " + JSON.stringify(f));
+        }
+      }
+      for (const key in n) {
+        if (key === "kind") continue;
+        const v = n[key];
+        if (Array.isArray(v)) {
+          for (const x of v) {
+            if (x && typeof x === "object") {
+              if (x.kind) walk(x);
+              else if (x.cond) { walk(x.cond); if (x.body) for (const b of x.body) walk(b); }
+            }
+          }
+        } else if (v && typeof v === "object" && v.kind) {
+          walk(v);
+        }
+      }
+    }
+    walk(ast);
+  }
+
+  //=====================================================================
+  // SECTION 4b: JUNK INJECTION
+  //=====================================================================
+  function randIdent(rng) {
+    const L = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const len = rng.int(6, 12);
+    let name = "";
+    for (let i = 0; i < len; i++) name += L.charAt(rng.int(0, L.length - 1));
+    return "__" + name;
+  }
+
+  function genJunk(rng, depth) {
+    const choice = rng.int(1, 5);
+    if (choice === 1) return { kind: "Local", names: [randIdent(rng)], exprs: [{ kind: "Number", v: rng.int(1, 9999) }] };
+    if (choice === 2) return { kind: "Local", names: [randIdent(rng)], exprs: [{ kind: "String", v: randIdent(rng) }] };
+    if (choice === 3 && depth < 2) {
+      const inner = [];
+      const n = rng.int(1, 3);
+      for (let i = 0; i < n; i++) inner.push(genJunk(rng, depth + 1));
+      return { kind: "If", clauses: [{ cond: { kind: "False" }, body: inner }], orelse: null };
+    }
+    if (choice === 4 && depth < 2) {
+      const inner = [];
+      const n = rng.int(1, 2);
+      for (let i = 0; i < n; i++) inner.push(genJunk(rng, depth + 1));
+      return { kind: "While", cond: { kind: "False" }, body: inner };
+    }
+    const n = randIdent(rng);
+    return { kind: "Do", body: [
+      { kind: "Local", names: [n], exprs: [{ kind: "Number", v: 0 }] },
+      { kind: "Assign", targets: [{ kind: "Name", name: n }],
+        exprs: [{ kind: "BinOp", op: "+", l: { kind: "Name", name: n }, r: { kind: "Number", v: rng.int(1, 99) } }] }
+    ]};
+  }
+
+  function injectJunk(ast, rng, density) {
+    if (density <= 0) return ast;
+
+    function processStmtList(list) {
+      if (!Array.isArray(list) || list.length === 0) return;
+      if (!list[0] || !list[0].kind) return;
+      const out = [];
+      for (const s of list) {
+        if (rng.int(1, 10) <= density) out.push(genJunk(rng, 0));
+        out.push(s);
+      }
+      list.length = 0;
+      for (const s of out) list.push(s);
+      for (const s of list) walk(s);
+    }
+
+    function walk(n) {
+      if (!n || typeof n !== "object" || !n.kind) return;
+      const k = n.kind;
+      if (k === "If") {
+        for (const c of n.clauses) { walk(c.cond); processStmtList(c.body); }
+        if (n.orelse) processStmtList(n.orelse);
+      } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
+        if (n.cond) walk(n.cond);
+        if (n.from) walk(n.from);
+        if (n.to) walk(n.to);
+        if (n.step) walk(n.step);
+        if (n.exprs) for (const e of n.exprs) walk(e);
+        processStmtList(n.body);
+      } else if (k === "Do" || k === "Function") {
+        processStmtList(n.body);
+      } else if (k === "LocalFunction" || k === "FunctionDecl") {
+        if (n.func && n.func.body) processStmtList(n.func.body);
+      } else if (k === "Local" || k === "Assign" || k === "Return") {
+        if (n.exprs) for (const e of n.exprs) walk(e);
+        if (n.targets) for (const t of n.targets) walk(t);
+      } else if (k === "ExprStat") {
+        walk(n.expr);
+      } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
+        if (n.l) walk(n.l); if (n.r) walk(n.r); if (n.e) walk(n.e);
+      } else if (k === "Index") {
+        walk(n.obj); walk(n.key);
+      } else if (k === "CallExpr") {
+        walk(n.fn); for (const a of n.args) walk(a);
+      } else if (k === "MethodCall") {
+        walk(n.obj); for (const a of n.args) walk(a);
+      } else if (k === "Table") {
+        for (const f of n.fields) { if (f.k) walk(f.k); walk(f.v); }
+      }
+    }
+
+    if (ast.kind === "Chunk") processStmtList(ast.body);
+    else walk(ast);
+    return ast;
+  }
+
+  //=====================================================================
+  // SECTION 4c: FLATTENING
+  //=====================================================================
+  function containsControl(stmts) {
+    for (const s of stmts) {
+      const k = s.kind;
+      if (k === "Break" || k === "Continue" || k === "Return" || k === "Goto" || k === "Label") return true;
+      if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
+        if (containsControl(s.body)) return true;
+      }
+      if (k === "If") {
+        for (const c of s.clauses) if (containsControl(c.body)) return true;
+        if (s.orelse && containsControl(s.orelse)) return true;
+      }
+    }
+    return false;
+  }
+
+  function flattenBody(rng, stmts) {
+    const out = [];
+    let run = [];
+    function flushRun() {
+      if (run.length === 0) return;
+      if (run.length < 2) { for (const s of run) out.push(s); run = []; return; }
+      const stateVar = randIdent(rng);
+      const stateInit = rng.int(100, 999);
+      const stateAssigns = [];
+      for (let i = 1; i <= run.length; i++) stateAssigns.push(stateInit + i);
+      out.push({ kind: "Local", names: [stateVar], exprs: [{ kind: "Number", v: stateInit }] });
+      const whileBody = [];
+      for (let i = 0; i < run.length; i++) {
+        const body = [run[i]];
+        if (i < run.length - 1) {
+          body.push({ kind: "Assign", targets: [{ kind: "Name", name: stateVar }],
+            exprs: [{ kind: "Number", v: stateAssigns[i + 1] }] });
+        } else {
+          body.push({ kind: "Break" });
+        }
+        whileBody.push({ kind: "If",
+          clauses: [{ cond: { kind: "BinOp", op: "==",
+            l: { kind: "Name", name: stateVar },
+            r: { kind: "Number", v: stateAssigns[i] } }, body }],
+          orelse: null });
+      }
+      out.push({ kind: "While", cond: { kind: "True" }, body: whileBody });
+      run = [];
+    }
+    for (const s of stmts) {
+      const k = s.kind;
+      if (k === "LocalFunction" || k === "FunctionDecl" ||
+          k === "Break" || k === "Continue" || k === "Return" || k === "Goto" || k === "Label") {
+        flushRun();
+        out.push(s);
+      } else {
+        run.push(s);
+      }
+    }
+    flushRun();
+    return out;
+  }
+
+  function applyFlatten(ast, rng) {
+    function processStmtList(list) {
+      if (!Array.isArray(list) || list.length === 0) return;
+      if (!list[0] || !list[0].kind) return;
+      for (const s of list) walk(s);
+      if (!containsControl(list)) {
+        const newList = flattenBody(rng, list);
+        list.length = 0;
+        for (const s of newList) list.push(s);
+        for (const s of list) walk(s);
+      }
+    }
+    function walk(n) {
+      if (!n || typeof n !== "object" || !n.kind) return;
+      const k = n.kind;
+      if (k === "If") {
+        for (const c of n.clauses) { walk(c.cond); processStmtList(c.body); }
+        if (n.orelse) processStmtList(n.orelse);
+      } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
+        if (n.cond) walk(n.cond);
+        if (n.from) walk(n.from);
+        if (n.to) walk(n.to);
+        if (n.step) walk(n.step);
+        if (n.exprs) for (const e of n.exprs) walk(e);
+        processStmtList(n.body);
+      } else if (k === "Do" || k === "Function") {
+        processStmtList(n.body);
+      } else if (k === "LocalFunction" || k === "FunctionDecl") {
+        if (n.func && n.func.body) processStmtList(n.func.body);
+      } else if (k === "Local" || k === "Assign" || k === "Return") {
+        if (n.exprs) for (const e of n.exprs) walk(e);
+        if (n.targets) for (const t of n.targets) walk(t);
+      } else if (k === "ExprStat") {
+        walk(n.expr);
+      } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
+        if (n.l) walk(n.l); if (n.r) walk(n.r); if (n.e) walk(n.e);
+      } else if (k === "Index") {
+        walk(n.obj); walk(n.key);
+      } else if (k === "CallExpr") {
+        walk(n.fn); for (const a of n.args) walk(a);
+      } else if (k === "MethodCall") {
+        walk(n.obj); for (const a of n.args) walk(a);
+      } else if (k === "Table") {
+        for (const f of n.fields) { if (f.k) walk(f.k); walk(f.v); }
+      }
+    }
+    if (ast.kind === "Chunk") processStmtList(ast.body);
+    else walk(ast);
+    return ast;
+  }
+
+  //=====================================================================
+  // SECTION 5: COMPILER (AST → IR)
+  //=====================================================================
+  const ISA = [
     "LOADK","LOADNIL","LOADBOOL","MOVE",
     "ADD","SUB","MUL","DIV","MOD","POW","IDIV",
     "BAND","BOR","BXOR","SHL","SHR",
@@ -966,872 +865,744 @@ local ISA = {
     "GETUPVAL","SETUPVAL","CLOSURE",
     "VARARG","MORPH","DUMMY","CRASH",
     "TNEW","TGET","TSET","TLEN","TPUSH","TPOP",
-}
+  ];
 
-local Compiler = {}
-Compiler.__index = Compiler
+  class Compiler {
+    constructor(rng) { this.rng = rng; this.functions = []; this.macroDepth = 0; }
 
-function Compiler.new(rng)
-    return setmetatable({rng=rng, functions={}, current=nil}, Compiler)
-end
-
-function Compiler:newFunc(params, isVararg)
-    local f = {
-        params=params or {}, isVararg=isVararg or false,
-        regs=0, consts={}, constMap={}, code={},
-        upvalues={}, upvalMap={},
-        isNative=false,
-        nparams=#(params or {}),
+    newFunc(params, isVararg) {
+      const f = { params: params || [], isVararg: !!isVararg, regs: 0,
+        consts: [], constMap: {}, code: [], isNative: false, nparams: (params || []).length };
+      this.functions.push(f);
+      return f;
     }
-    self.functions[#self.functions+1] = f
-    return f
-end
 
-function Compiler:allocReg(f)
-    f.regs = f.regs + 1
-    return f.regs - 1
-end
+    allocReg(f) { f.regs++; return f.regs - 1; }
 
-function Compiler:const(f, v)
-    local key
-    if type(v)=="number" then key = "n:"..string.format("%.17g", v)
-    elseif type(v)=="string" then key = "s:"..v
-    elseif type(v)=="boolean" then key = "b:"..tostring(v)
-    elseif v==nil then key = "nil"
-    else key = "?:"..tostring(v) end
-    local idx = f.constMap[key]
-    if idx then return idx end
-    idx = #f.consts + 1
-    f.consts[idx] = {type=type(v), v=v}
-    f.constMap[key] = idx
-    return idx
-end
+    const(f, v) {
+      let key;
+      if (typeof v === "number") key = "n:" + v.toFixed(17);
+      else if (typeof v === "string") key = "s:" + v;
+      else if (typeof v === "boolean") key = "b:" + v;
+      else key = "nil";
+      if (f.constMap[key] !== undefined) return f.constMap[key];
+      const idx = f.consts.length;
+      f.consts.push({ type: typeof v, v });
+      f.constMap[key] = idx;
+      return idx;
+    }
 
-function Compiler:emit(f, op, ...)
-    f.code[#f.code+1] = {op=op, args={...}}
-    return #f.code
-end
+    emit(f, op, ...args) { f.code.push({ op, args }); return f.code.length; }
 
-local function xorByteBuild(a, b)
-    local r = 0
-    local bit = 1
-    for _ = 1, 8 do
-        local aa = a % 2
-        local bb = b % 2
-        if aa ~= bb then r = r + bit end
-        a = math.floor(a / 2)
-        b = math.floor(b / 2)
-        bit = bit * 2
-    end
-    return r
-end
+    compileFunction(ast) {
+      const f = this.newFunc(ast.params, ast.isVararg);
+      f.regs = ast.params.length;
+      this.compileBlock(f, ast.body);
+      if (f.code.length === 0 || f.code[f.code.length - 1].op !== "RETURN") {
+        this.emit(f, "RETURN", 0, 0);
+      }
+      return this.functions.length - 1;
+    }
 
-local function xorStrBuild(s, keyBytes)
-    local out = {}
-    local klen = #keyBytes
-    for i = 1, #s do
-        local k = keyBytes[((i-1) % klen) + 1]
-        out[i] = string.char(xorByteBuild(s:byte(i), k))
-    end
-    return table.concat(out)
-end
+    compileBlock(f, body) { for (const s of body) this.compileStmt(f, s); }
 
-local function hexToBytes(hex)
-    if #hex == 66 and hex:sub(1,1)=="{" then hex = hex:sub(2,-2) end
-    local bytes = {}
-    for i = 1, #hex, 2 do
-        bytes[#bytes+1] = tonumber(hex:sub(i,i+1), 16)
-    end
-    return bytes
-end
+    pushLoop(f, startPC) {
+      if (!f.loopStack) f.loopStack = [];
+      f.loopStack.push({ start: startPC, breaks: [], continues: [] });
+    }
+    popLoop(f) {
+      const L = f.loopStack.pop();
+      for (const pc of L.breaks) f.code[pc - 1].args[0] = f.code.length - pc;
+      return L;
+    }
+    doBreak(f) {
+      if (!f.loopStack || f.loopStack.length === 0) throw new Error("break outside loop");
+      const L = f.loopStack[f.loopStack.length - 1];
+      L.breaks.push(this.emit(f, "JMP", 0));
+    }
+    doContinue(f) {
+      if (!f.loopStack || f.loopStack.length === 0) throw new Error("continue outside loop");
+      const L = f.loopStack[f.loopStack.length - 1];
+      L.continues.push(this.emit(f, "JMP", 0));
+    }
 
-local function randomKeyBytes(rng, n)
-    local b = {}
-    for i=1,n do b[i] = rng:byte() end
-    if #b == 0 then b[1] = 1 end
-    return b
-end
+    compileStmt(f, s) {
+      const k = s.kind;
+      if (k === "Local") {
+        for (let i = 0; i < s.names.length; i++) {
+          const r = this.allocReg(f);
+          if (s.exprs[i]) this.emit(f, "MOVE", r, this.compileExpr(f, s.exprs[i]));
+          else this.emit(f, "LOADNIL", r);
+        }
+      } else if (k === "LocalFunction") {
+        const r = this.allocReg(f);
+        this.emit(f, "CLOSURE", r, this.compileFunction(s.func));
+      } else if (k === "Assign") {
+        for (let i = 0; i < s.targets.length; i++) {
+          const tgt = s.targets[i];
+          const er = this.compileExpr(f, s.exprs[i] || { kind: "Nil" });
+          if (tgt.kind === "Name") {
+            this.emit(f, "SETGLOBAL", er, this.const(f, tgt.name));
+          } else {
+            const orr = this.compileExpr(f, tgt.obj);
+            const kr = this.compileExpr(f, tgt.key);
+            if (f.stackalloc && f.stackalloc[orr]) this.emit(f, "TSET", orr, kr, er);
+            else this.emit(f, "SETTABLE", orr, kr, er);
+          }
+        }
+      } else if (k === "ExprStat") {
+        this.compileExpr(f, s.expr);
+      } else if (k === "Do") {
+        this.compileBlock(f, s.body);
+      } else if (k === "Return") {
+        if (s.exprs.length === 0) this.emit(f, "RETURN", 0, 0);
+        else {
+          const base = f.regs;
+          for (const e of s.exprs) this.compileExpr(f, e);
+          this.emit(f, "RETURN", base, s.exprs.length);
+        }
+      } else if (k === "If") {
+        const endJumps = [];
+        for (let i = 0; i < s.clauses.length; i++) {
+          const c = s.clauses[i];
+          const condr = this.compileExpr(f, c.cond);
+          const jf = this.emit(f, "JMPF", condr, 0);
+          this.compileBlock(f, c.body);
+          if (i < s.clauses.length - 1 || s.orelse) endJumps.push(this.emit(f, "JMP", 0));
+          f.code[jf - 1].args[1] = f.code.length - jf;
+        }
+        if (s.orelse) this.compileBlock(f, s.orelse);
+        for (const j of endJumps) f.code[j - 1].args[0] = f.code.length - j;
+      } else if (k === "While") {
+        const start = f.code.length + 1;
+        this.pushLoop(f, start);
+        const cr = this.compileExpr(f, s.cond);
+        const jf = this.emit(f, "JMPF", cr, 0);
+        this.compileBlock(f, s.body);
+        this.emit(f, "JMP", start - f.code.length - 1);
+        f.code[jf - 1].args[1] = f.code.length - jf;
+        const L = this.popLoop(f);
+        for (const pc of L.continues) f.code[pc - 1].args[0] = start - pc - 1;
+      } else if (k === "Repeat") {
+        const start = f.code.length + 1;
+        this.pushLoop(f, start);
+        this.compileBlock(f, s.body);
+        const cr = this.compileExpr(f, s.cond);
+        const jf = this.emit(f, "JMPF", cr, 0);
+        f.code[jf - 1].args[1] = start - jf - 1;
+        const L = this.popLoop(f);
+        for (const pc of L.continues) f.code[pc - 1].args[0] = start - pc - 1;
+      } else if (k === "NumFor") {
+        const varR = this.allocReg(f);
+        const fromR = this.compileExpr(f, s.from);
+        this.emit(f, "MOVE", varR, fromR);
+        const toR = this.compileExpr(f, s.to);
+        let stepR;
+        if (s.step) stepR = this.compileExpr(f, s.step);
+        else { stepR = this.allocReg(f); this.emit(f, "LOADK", stepR, this.const(f, 1)); }
+        const start = f.code.length + 1;
+        this.pushLoop(f, start);
+        const condR = this.allocReg(f);
+        this.emit(f, "LE", condR, varR, toR);
+        const jf = this.emit(f, "JMPF", condR, 0);
+        this.compileBlock(f, s.body);
+        const addR = this.allocReg(f);
+        this.emit(f, "ADD", addR, varR, stepR);
+        this.emit(f, "MOVE", varR, addR);
+        this.emit(f, "JMP", start - f.code.length - 1);
+        f.code[jf - 1].args[1] = f.code.length - jf;
+        const L = this.popLoop(f);
+        for (const pc of L.continues) f.code[pc - 1].args[0] = start - pc - 1;
+      } else if (k === "GenFor") {
+        const iterR = this.allocReg(f);
+        const tblR = this.allocReg(f);
+        const ctlR = this.allocReg(f);
+        this.emit(f, "MOVE", iterR, this.compileExpr(f, s.exprs[0] || { kind: "Nil" }));
+        if (s.exprs[1]) this.emit(f, "MOVE", tblR, this.compileExpr(f, s.exprs[1]));
+        else this.emit(f, "LOADNIL", tblR);
+        if (s.exprs[2]) this.emit(f, "MOVE", ctlR, this.compileExpr(f, s.exprs[2]));
+        else this.emit(f, "LOADNIL", ctlR);
+        const start = f.code.length + 1;
+        this.pushLoop(f, start);
+        const base = f.regs;
+        this.emit(f, "MOVE", this.allocReg(f), iterR);
+        this.emit(f, "MOVE", this.allocReg(f), tblR);
+        this.emit(f, "MOVE", this.allocReg(f), ctlR);
+        const nres = s.names.length;
+        this.emit(f, "CALL", base, 2, nres);
+        for (let i = 0; i < s.names.length; i++) {
+          const r = this.allocReg(f);
+          this.emit(f, "MOVE", r, base + i);
+        }
+        const nr = this.allocReg(f); this.emit(f, "LOADNIL", nr);
+        const cr = this.allocReg(f); this.emit(f, "EQ", cr, base, nr);
+        const jt = this.emit(f, "JMPT", cr, 0);
+        this.compileBlock(f, s.body);
+        this.emit(f, "MOVE", ctlR, base);
+        this.emit(f, "JMP", start - f.code.length - 1);
+        f.code[jt - 1].args[1] = f.code.length - jt;
+        const L = this.popLoop(f);
+        for (const pc of L.continues) f.code[pc - 1].args[0] = start - pc - 1;
+      } else if (k === "Break") {
+        this.doBreak(f);
+      } else if (k === "Continue") {
+        this.doContinue(f);
+      } else if (k === "FunctionDecl") {
+        const fi = this.compileFunction(s.func);
+        if (s.name.kind === "Name") {
+          const r = this.allocReg(f);
+          this.emit(f, "CLOSURE", r, fi);
+          this.emit(f, "SETGLOBAL", r, this.const(f, s.name.name));
+        } else {
+          const orr = this.compileExpr(f, s.name.obj);
+          const kr = this.compileExpr(f, s.name.key);
+          const r = this.allocReg(f);
+          this.emit(f, "CLOSURE", r, fi);
+          this.emit(f, "SETTABLE", orr, kr, r);
+        }
+      } else if (k === "Goto") {
+        const pc = this.emit(f, "JMP", 0);
+        if (!f.gotos) f.gotos = [];
+        f.gotos.push({ pc, label: s.label });
+      } else if (k === "Label") {
+        if (!f.labels) f.labels = {};
+        f.labels[s.name] = f.code.length + 1;
+      }
+    }
 
--- Depth guard: turns pathological macro recursion into a clear error
-function Compiler:expandMacro(f, e)
-    self.macroDepth = (self.macroDepth or 0) + 1
-    if self.macroDepth > 32 then
-        self.macroDepth = self.macroDepth - 1
-        error("CFS macro nesting too deep (max 32)")
-    end
-    local ok, result = pcall(self._expandMacroInner, self, f, e)
-    self.macroDepth = self.macroDepth - 1
-    if not ok then error(result, 0) end
-    return result
-end
+    compileExpr(f, e) {
+      const k = e.kind;
+      if (k === "Nil") { const r = this.allocReg(f); this.emit(f, "LOADNIL", r); return r; }
+      if (k === "True") { const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, true); return r; }
+      if (k === "False") { const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, false); return r; }
+      if (k === "Number" || k === "String") {
+        const r = this.allocReg(f); this.emit(f, "LOADK", r, this.const(f, e.v)); return r;
+      }
+      if (k === "Name") {
+        if (e.name === "CFS_OBFUSCATED") {
+          const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, true); return r;
+        }
+        const r = this.allocReg(f); this.emit(f, "GETGLOBAL", r, this.const(f, e.name)); return r;
+      }
+      if (k === "Paren") return this.compileExpr(f, e.e);
+      if (k === "Vararg") {
+        const r = this.allocReg(f); this.emit(f, "VARARG", r, 1); return r;
+      }
+      if (k === "UnOp") {
+        const er = this.compileExpr(f, e.e);
+        const r = this.allocReg(f);
+        const opmap = { "-": "UNM", "not": "NOT", "#": "LEN", "~": "BNOT" };
+        this.emit(f, opmap[e.op], r, er); return r;
+      }
+      if (k === "BinOp") {
+        if (e.op === "and" || e.op === "or") {
+          const lr = this.compileExpr(f, e.l);
+          const r = this.allocReg(f); this.emit(f, "MOVE", r, lr);
+          const skip = this.emit(f, e.op === "and" ? "JMPF" : "JMPT", lr, 0);
+          this.emit(f, "MOVE", r, this.compileExpr(f, e.r));
+          f.code[skip - 1].args[1] = f.code.length - skip;
+          return r;
+        }
+        const opmap = {
+          "+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV", "%": "MOD", "^": "POW",
+          "//": "IDIV", "..": "CONCAT",
+          "&": "BAND", "|": "BOR", "~": "BXOR", "<<": "SHL", ">>": "SHR",
+          "==": "EQ", "~=": "NE", "<": "LT", "<=": "LE", ">": "GT", ">=": "GE",
+        };
+        const lr = this.compileExpr(f, e.l);
+        const rr = this.compileExpr(f, e.r);
+        const r = this.allocReg(f);
+        this.emit(f, opmap[e.op], r, lr, rr); return r;
+      }
+      if (k === "Index") {
+        const orr = this.compileExpr(f, e.obj);
+        const kr = this.compileExpr(f, e.key);
+        const r = this.allocReg(f);
+        if (f.stackalloc && f.stackalloc[orr]) this.emit(f, "TGET", r, orr, kr);
+        else this.emit(f, "GETTABLE", r, orr, kr);
+        return r;
+      }
+      if (k === "Table") {
+        const r = this.allocReg(f); this.emit(f, "NEWTABLE", r);
+        let pos = 0;
+        for (const fld of e.fields) {
+          if (fld.ftype === "pos") {
+            pos++;
+            const vr = this.compileExpr(f, fld.v);
+            const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, pos));
+            this.emit(f, "SETTABLE", r, kr, vr);
+          } else if (fld.ftype === "named") {
+            const vr = this.compileExpr(f, fld.v);
+            const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, fld.k));
+            this.emit(f, "SETTABLE", r, kr, vr);
+          } else {
+            const kr = this.compileExpr(f, fld.k);
+            const vr = this.compileExpr(f, fld.v);
+            this.emit(f, "SETTABLE", r, kr, vr);
+          }
+        }
+        return r;
+      }
+      if (k === "CallExpr") {
+        const m = this.expandMacro(f, e);
+        if (m != null) return m;
+        const base = f.regs;
+        this.compileExpr(f, e.fn);
+        for (const a of e.args) this.compileExpr(f, a);
+        this.emit(f, "CALL", base, e.args.length, 1);
+        return base;
+      }
+      if (k === "MethodCall") {
+        const orr = this.compileExpr(f, e.obj);
+        const base = f.regs;
+        const selfr = this.allocReg(f); this.emit(f, "MOVE", selfr, orr);
+        const kr = this.allocReg(f); this.emit(f, "LOADK", kr, this.const(f, e.name));
+        const fnr = this.allocReg(f); this.emit(f, "GETTABLE", fnr, selfr, kr);
+        for (const a of e.args) this.compileExpr(f, a);
+        this.emit(f, "CALL", fnr, e.args.length + 1, 1);
+        return fnr;
+      }
+      if (k === "Function") {
+        const fi = this.compileFunction(e);
+        const r = this.allocReg(f); this.emit(f, "CLOSURE", r, fi); return r;
+      }
+      throw new Error("cannot compile expression kind: " + k);
+    }
 
-function Compiler:_expandMacroInner(f, e)
-    local fn = e.fn.kind == "Name" and e.fn.name or nil
-    if not fn then return nil end
+    expandMacro(f, e) {
+      this.macroDepth++;
+      if (this.macroDepth > 32) {
+        this.macroDepth--;
+        throw new Error("CFS macro nesting too deep (max 32)");
+      }
+      try {
+        return this._expandMacroInner(f, e);
+      } finally {
+        this.macroDepth--;
+      }
+    }
 
-    if fn == "CFS_CRASH" then
-        local r = self:allocReg(f)
-        self:emit(f, "CRASH", r)
-        self:emit(f, "LOADNIL", r)
-        return r
-    end
+    _expandMacroInner(f, e) {
+      const fn = e.fn.kind === "Name" ? e.fn.name : null;
+      if (!fn) return null;
 
-    if fn == "CFS_ENCSTR" or fn == "CFS_STRENC" then
-        local args = e.args
-        if #args < 1 or not isConstantExpr(args[1]) then
-            error(fn..": argument 1 must be a compile-time constant string")
-        end
-        local plain = evalConst(args[1])
-        if type(plain) ~= "string" then error(fn..": argument 1 must be a string") end
-        local keyBytes
-        if #args >= 2 then
-            local k = evalConst(args[2])
-            if type(k) == "string" and isHex64(k) then
-                keyBytes = hexToBytes(k)
-            elseif type(k) == "number" then
-                keyBytes = {}
-                local n = math.floor(k) % 2147483647
-                if n < 0 then n = -n end
-                for i=1,8 do
-                    keyBytes[i] = n % 256
-                    n = math.floor(n / 256)
-                    if n == 0 then n = 1 end
-                end
-            else
-                error(fn..": argument 2 must be a 64-char hex key or an integer")
-            end
-        else
-            keyBytes = randomKeyBytes(self.rng, 8)
-        end
-        local encrypted = xorStrBuild(plain, keyBytes)
-        local cryptR = self:allocReg(f)
-        local ci = self:const(f, encrypted)
-        self:emit(f, "LOADK", cryptR, ci)
-        local ktblR = self:allocReg(f)
-        self:emit(f, "NEWTABLE", ktblR)
-        for i, b in ipairs(keyBytes) do
-            local br = self:allocReg(f)
-            local bi = self:const(f, b)
-            self:emit(f, "LOADK", br, bi)
-            local ir = self:allocReg(f)
-            local ii = self:const(f, i)
-            self:emit(f, "LOADK", ir, ii)
-            self:emit(f, "SETTABLE", ktblR, ir, br)
-        end
-        local outR = self:allocReg(f)
-        self:emit(f, "MORPH", outR, cryptR, ktblR)
-        if #args >= 3 then
-            local rkR = self:compileExpr(f, args[3])
-            local cmpR = self:allocReg(f)
-            local crashR = self:allocReg(f)
-            self:emit(f, "EQ", cmpR, rkR, ktblR)
-            local jt = self:emit(f, "JMPT", cmpR, 2)
-            self:emit(f, "CRASH", crashR)
-            f.code[jt].args[2] = 2
-        end
-        return outR
-    end
+      if (fn === "CFS_CRASH") {
+        const r = this.allocReg(f);
+        this.emit(f, "CRASH", r);
+        this.emit(f, "LOADNIL", r);
+        return r;
+      }
 
-    if fn == "CFS_ENCNUM" then
-        if #e.args < 1 or not isConstantExpr(e.args[1]) then
-            error(fn..": argument 1 must be a compile-time constant number")
-        end
-        local v = evalConst(e.args[1])
-        if type(v) ~= "number" then error(fn..": argument 1 must be a number") end
-        local isInt = (math.floor(v) == v) and (v == v)
-        local key = self.rng:int(1, 2147483646)
-        local enc
-        if isInt then enc = v + key * 2
-        else enc = v * -1 + key * 1.5 end
-        local keyBytes = {}
-        local n = key
-        for i=1,4 do keyBytes[i] = n % 256; n = math.floor(n / 256) end
-        local cryptR = self:allocReg(f)
-        local ci = self:const(f, enc)
-        self:emit(f, "LOADK", cryptR, ci)
-        local ktblR = self:allocReg(f)
-        self:emit(f, "NEWTABLE", ktblR)
-        for i, b in ipairs(keyBytes) do
-            local br = self:allocReg(f)
-            local bi = self:const(f, b)
-            self:emit(f, "LOADK", br, bi)
-            local ir = self:allocReg(f)
-            local ii = self:const(f, i)
-            self:emit(f, "LOADK", ir, ii)
-            self:emit(f, "SETTABLE", ktblR, ir, br)
-        end
-        local kindR = self:allocReg(f)
-        local ki = self:const(f, isInt and 1 or 0)
-        self:emit(f, "LOADK", kindR, ki)
-        local outR = self:allocReg(f)
-        self:emit(f, "MORPH", outR, cryptR, ktblR, 3)
-        return outR
-    end
+      if (fn === "CFS_ENCSTR" || fn === "CFS_STRENC") {
+        if (e.args.length < 1 || !isConstantExpr(e.args[0])) {
+          throw new Error(fn + ": argument 1 must be a compile-time constant string");
+        }
+        const plain = evalConst(e.args[0]);
+        if (typeof plain !== "string") throw new Error(fn + ": argument 1 must be a string");
+        let keyBytes;
+        if (e.args.length >= 2) {
+          const k = evalConst(e.args[1]);
+          if (typeof k === "string" && isHex64(k)) keyBytes = hexToBytes(k);
+          else if (typeof k === "number") {
+            keyBytes = [];
+            let n = Math.floor(k) % 2147483647;
+            if (n < 0) n = -n;
+            for (let i = 0; i < 8; i++) {
+              keyBytes.push(n % 256);
+              n = Math.floor(n / 256);
+              if (n === 0) n = 1;
+            }
+          } else throw new Error(fn + ": argument 2 must be a 64-char hex key or an integer");
+        } else {
+          keyBytes = [];
+          for (let i = 0; i < 8; i++) keyBytes.push(this.rng.byte());
+        }
+        const encrypted = xorStrBuild(plain, keyBytes);
+        const cryptR = this.allocReg(f);
+        this.emit(f, "LOADK", cryptR, this.const(f, encrypted));
+        const ktblR = this.allocReg(f); this.emit(f, "NEWTABLE", ktblR);
+        for (let i = 0; i < keyBytes.length; i++) {
+          const br = this.allocReg(f); this.emit(f, "LOADK", br, this.const(f, keyBytes[i]));
+          const ir = this.allocReg(f); this.emit(f, "LOADK", ir, this.const(f, i + 1));
+          this.emit(f, "SETTABLE", ktblR, ir, br);
+        }
+        const outR = this.allocReg(f);
+        this.emit(f, "MORPH", outR, cryptR, ktblR);
+        if (e.args.length >= 3) {
+          const rkR = this.compileExpr(f, e.args[2]);
+          const cmpR = this.allocReg(f);
+          const crashR = this.allocReg(f);
+          this.emit(f, "EQ", cmpR, rkR, ktblR);
+          const jt = this.emit(f, "JMPT", cmpR, 2);
+          this.emit(f, "CRASH", crashR);
+          f.code[jt - 1].args[1] = 2;
+        }
+        return outR;
+      }
 
-    if fn == "CFS_ENCFUNC" or fn == "CFS_FUNCENC" then
-        local args = e.args
-        if #args < 3 then error(fn.." requires (constFunction, constEncKey, runtimeDecKey)") end
-        if not isConstantExpr(args[1]) or args[1].kind ~= "Function" then
-            error(fn..": argument 1 must be a constant function literal")
-        end
-        local keyHex = evalConst(args[2])
-        if type(keyHex) ~= "string" or not isHex64(keyHex) then
-            error(fn..": argument 2 must be a 64-char hex string")
-        end
-        if isConstantExpr(args[3]) then
-            error(fn..": argument 3 (runtimeDecKey) must be a runtime variable, not a constant")
-        end
-        local fi = self:compileFunction(args[1])
-        local rtR = self:compileExpr(f, args[3])
-        local fnR = self:allocReg(f)
-        self:emit(f, "CLOSURE", fnR, fi)
-        local keyBytes = hexToBytes(keyHex)
-        local ktblR = self:allocReg(f)
-        self:emit(f, "NEWTABLE", ktblR)
-        for i, b in ipairs(keyBytes) do
-            local br = self:allocReg(f)
-            local bi = self:const(f, b)
-            self:emit(f, "LOADK", br, bi)
-            local ir = self:allocReg(f)
-            local ii = self:const(f, i)
-            self:emit(f, "LOADK", ir, ii)
-            self:emit(f, "SETTABLE", ktblR, ir, br)
-        end
-        local cmpR = self:allocReg(f)
-        local crashR = self:allocReg(f)
-        self:emit(f, "EQ", cmpR, rtR, ktblR)
-        local jt = self:emit(f, "JMPT", cmpR, 2)
-        self:emit(f, "CRASH", crashR)
-        f.code[jt].args[2] = 2
-        return fnR
-    end
+      if (fn === "CFS_ENCNUM") {
+        if (e.args.length < 1 || !isConstantExpr(e.args[0])) {
+          throw new Error(fn + ": argument 1 must be a compile-time constant number");
+        }
+        const v = evalConst(e.args[0]);
+        if (typeof v !== "number") throw new Error(fn + ": argument 1 must be a number");
+        const isInt = Math.floor(v) === v && !Number.isNaN(v);
+        const key = this.rng.int(1, 2147483646);
+        const enc = isInt ? v + key * 2 : v * -1 + key * 1.5;
+        const keyBytes = [];
+        let n = key;
+        for (let i = 0; i < 4; i++) { keyBytes.push(n % 256); n = Math.floor(n / 256); }
+        const cryptR = this.allocReg(f);
+        this.emit(f, "LOADK", cryptR, this.const(f, enc));
+        const ktblR = this.allocReg(f); this.emit(f, "NEWTABLE", ktblR);
+        for (let i = 0; i < keyBytes.length; i++) {
+          const br = this.allocReg(f); this.emit(f, "LOADK", br, this.const(f, keyBytes[i]));
+          const ir = this.allocReg(f); this.emit(f, "LOADK", ir, this.const(f, i + 1));
+          this.emit(f, "SETTABLE", ktblR, ir, br);
+        }
+        const outR = this.allocReg(f);
+        this.emit(f, "MORPH", outR, cryptR, ktblR, 3);
+        return outR;
+      }
 
-    if fn == "CFS_ENCBUF" or fn == "CFS_BUFENC" then
-        if #e.args < 1 then error(fn.." requires a string") end
-        if not isConstantExpr(e.args[1]) then error(fn..": argument must be constant") end
-        return self:expandMacro(f, {kind="CallExpr",
-            fn={kind="Name", name="CFS_ENCSTR"}, args=e.args})
-    end
+      if (fn === "CFS_ENCFUNC" || fn === "CFS_FUNCENC") {
+        if (e.args.length < 3) throw new Error(fn + " requires (constFunction, constEncKey, runtimeDecKey)");
+        if (!isConstantExpr(e.args[0]) || e.args[0].kind !== "Function") {
+          throw new Error(fn + ": argument 1 must be a constant function literal");
+        }
+        const keyHex = evalConst(e.args[1]);
+        if (typeof keyHex !== "string" || !isHex64(keyHex)) {
+          throw new Error(fn + ": argument 2 must be a 64-char hex string");
+        }
+        if (isConstantExpr(e.args[2])) {
+          throw new Error(fn + ": argument 3 (runtimeDecKey) must be a runtime variable, not a constant");
+        }
+        const fi = this.compileFunction(e.args[0]);
+        const rtR = this.compileExpr(f, e.args[2]);
+        const fnR = this.allocReg(f);
+        this.emit(f, "CLOSURE", fnR, fi);
+        const keyBytes = hexToBytes(keyHex);
+        const ktblR = this.allocReg(f); this.emit(f, "NEWTABLE", ktblR);
+        for (let i = 0; i < keyBytes.length; i++) {
+          const br = this.allocReg(f); this.emit(f, "LOADK", br, this.const(f, keyBytes[i]));
+          const ir = this.allocReg(f); this.emit(f, "LOADK", ir, this.const(f, i + 1));
+          this.emit(f, "SETTABLE", ktblR, ir, br);
+        }
+        const cmpR = this.allocReg(f);
+        const crashR = this.allocReg(f);
+        this.emit(f, "EQ", cmpR, rtR, ktblR);
+        const jt = this.emit(f, "JMPT", cmpR, 2);
+        this.emit(f, "CRASH", crashR);
+        f.code[jt - 1].args[1] = 2;
+        return fnR;
+      }
 
-    if fn == "CFS_STACKALLOC" then
-        local args = e.args
-        if #args < 1 or not isConstantExpr(args[1]) then
-            error(fn..": size must be a compile-time constant")
-        end
-        local size = evalConst(args[1])
-        if type(size) ~= "number" or math.floor(size) ~= size or size < 1 then
-            error(fn..": size must be a positive integer")
-        end
-        local base = 1
-        if args[2] then
-            local bv = evalConst(args[2])
-            if bv == 0 then base = 0 end
-        end
-        local handle = self:allocReg(f)
-        self:emit(f, "TNEW", handle, size, base)
-        f.stackalloc = f.stackalloc or {}
-        f.stackalloc[handle] = {size=size, base=base}
-        return handle
-    end
+      if (fn === "CFS_ENCBUF" || fn === "CFS_BUFENC") {
+        if (e.args.length < 1) throw new Error(fn + " requires a string");
+        if (!isConstantExpr(e.args[0])) throw new Error(fn + ": argument must be constant");
+        return this.expandMacro(f, { kind: "CallExpr", fn: { kind: "Name", name: "CFS_ENCSTR" }, args: e.args });
+      }
 
-    if fn == "CFS_PRECHECK" then
-        if #e.args < 2 then error(fn.." requires (checkFn, expectedKey)") end
-        if e.args[1].kind ~= "Function" then
-            error(fn..": argument 1 must be an anonymous function literal")
-        end
-        if #e.args[1].params > 0 then
-            error(fn..": precheck function must take no parameters")
-        end
-        if not isConstantExpr(e.args[2]) then
-            error(fn..": argument 2 must be a constant key")
-        end
-        local fi = self:compileFunction(e.args[1])
-        local keyIdx = self:const(f, evalConst(e.args[2]))
-        local r = self:allocReg(f)
-        self:emit(f, "MORPH", r, fi, keyIdx, 1)
-        return r
-    end
+      if (fn === "CFS_STACKALLOC") {
+        if (e.args.length < 1 || !isConstantExpr(e.args[0])) throw new Error(fn + ": size must be a compile-time constant");
+        const size = evalConst(e.args[0]);
+        if (typeof size !== "number" || Math.floor(size) !== size || size < 1) {
+          throw new Error(fn + ": size must be a positive integer");
+        }
+        let base = 1;
+        if (e.args[1] && evalConst(e.args[1]) === 0) base = 0;
+        const handle = this.allocReg(f);
+        this.emit(f, "TNEW", handle, size, base);
+        if (!f.stackalloc) f.stackalloc = {};
+        f.stackalloc[handle] = { size, base };
+        return handle;
+      }
 
-    if fn == "CFS_REWRITE" then
-        local expr = e.args[1]
-        if not expr then error(fn..": requires an expression") end
-        local preset, budget = "standard", "medium"
-        if e.args[2] and e.args[2].kind=="Table" then
-            for _, fld in ipairs(e.args[2].fields) do
-                if fld.ftype=="named" then
-                    local v = evalConst(fld.v)
-                    if fld.k=="preset" then preset = v
-                    elseif fld.k=="budget" then budget = v end
-                end
-            end
-        end
-        local inner = self:compileExpr(f, expr)
-        local out = self:allocReg(f)
-        local strengths = {fast=1, standard=3, strong=7, low=1, medium=3, high=9}
-        local rounds = strengths[preset] or strengths[budget] or 3
-        self:emit(f, "MORPH", out, inner, rounds, 2)
-        return out
-    end
+      if (fn === "CFS_PRECHECK") {
+        if (e.args.length < 2) throw new Error(fn + " requires (checkFn, expectedKey)");
+        if (e.args[0].kind !== "Function") throw new Error(fn + ": argument 1 must be an anonymous function literal");
+        if (e.args[0].params.length > 0) throw new Error(fn + ": precheck function must take no parameters");
+        if (!isConstantExpr(e.args[1])) throw new Error(fn + ": argument 2 must be a constant key");
+        const fi = this.compileFunction(e.args[0]);
+        const keyIdx = this.const(f, evalConst(e.args[1]));
+        const r = this.allocReg(f);
+        this.emit(f, "MORPH", r, fi, keyIdx, 1);
+        return r;
+      }
 
-    if fn == "CFS_NO_VIRTUALIZE" then
-        local arg = e.args[1]
-        if not arg then error(fn.." requires a function argument") end
-        if arg.kind ~= "Function" then error(fn..": argument must be a function literal") end
-        local fi = self:compileFunction(arg)
-        self.functions[fi].isNative = true
-        local r = self:allocReg(f)
-        self:emit(f, "CLOSURE", r, fi)
-        return r
-    end
+      if (fn === "CFS_REWRITE") {
+        if (!e.args[0]) throw new Error(fn + ": requires an expression");
+        let preset = "standard", budget = "medium";
+        if (e.args[1] && e.args[1].kind === "Table") {
+          for (const fld of e.args[1].fields) {
+            if (fld.ftype === "named") {
+              const v = evalConst(fld.v);
+              if (fld.k === "preset") preset = v;
+              else if (fld.k === "budget") budget = v;
+            }
+          }
+        }
+        const inner = this.compileExpr(f, e.args[0]);
+        const out = this.allocReg(f);
+        const strengths = { fast: 1, standard: 3, strong: 7, low: 1, medium: 3, high: 9 };
+        const rounds = strengths[preset] || strengths[budget] || 3;
+        this.emit(f, "MORPH", out, inner, rounds, 2);
+        return out;
+      }
 
-    return nil
-end
+      if (fn === "CFS_NO_VIRTUALIZE") {
+        const arg = e.args[0];
+        if (!arg) throw new Error(fn + " requires a function argument");
+        if (arg.kind !== "Function") throw new Error(fn + ": argument must be a function literal");
+        const fi = this.compileFunction(arg);
+        this.functions[fi].isNative = true;
+        const r = this.allocReg(f);
+        this.emit(f, "CLOSURE", r, fi);
+        return r;
+      }
 
-function Compiler:compileExpr(f, e)
-    local k = e.kind
-    if k=="Nil" then
-        local r = self:allocReg(f); self:emit(f,"LOADNIL",r); return r
-    elseif k=="True" then
-        local r = self:allocReg(f); self:emit(f,"LOADBOOL",r,true); return r
-    elseif k=="False" then
-        local r = self:allocReg(f); self:emit(f,"LOADBOOL",r,false); return r
-    elseif k=="Number" then
-        local r = self:allocReg(f); local ci=self:const(f,e.v); self:emit(f,"LOADK",r,ci); return r
-    elseif k=="String" then
-        local r = self:allocReg(f); local ci=self:const(f,e.v); self:emit(f,"LOADK",r,ci); return r
-    elseif k=="Name" then
-        if e.name == "CFS_OBFUSCATED" then
-            local r = self:allocReg(f); self:emit(f,"LOADBOOL",r,true); return r
-        end
-        local r = self:allocReg(f); local ci=self:const(f,e.name); self:emit(f,"GETGLOBAL",r,ci); return r
-    elseif k=="Paren" then
-        return self:compileExpr(f, e.e)
-    elseif k=="Vararg" then
-        local r = self:allocReg(f); self:emit(f,"VARARG",r,1); return r
-    elseif k=="UnOp" then
-        local er = self:compileExpr(f, e.e)
-        local r = self:allocReg(f)
-        local opname = ({["-"]="UNM",["not"]="NOT",["#"]="LEN",["~"]="BNOT"})[e.op]
-        self:emit(f, opname, r, er); return r
-    elseif k=="BinOp" then
-        if e.op=="and" or e.op=="or" then
-            local lr = self:compileExpr(f, e.l)
-            local r = self:allocReg(f)
-            self:emit(f, "MOVE", r, lr)
-            local skip = self:emit(f, e.op=="and" and "JMPF" or "JMPT", lr, 0)
-            local rr = self:compileExpr(f, e.r)
-            self:emit(f, "MOVE", r, rr)
-            f.code[skip].args[2] = #f.code - skip
-            return r
-        end
-        local opname = ({
-            ["+"]="ADD",["-"]="SUB",["*"]="MUL",["/"]="DIV",["%"]="MOD",["^"]="POW",
-            ["//"]="IDIV",[".."]="CONCAT",
-            ["&"]="BAND",["|"]="BOR",["~"]="BXOR",["<<"]="SHL",[">>"]="SHR",
-            ["=="]="EQ",["~="]="NE",["<"]="LT",["<="]="LE",[">"]="GT",[">="]="GE",
-        })[e.op]
-        local lr = self:compileExpr(f, e.l)
-        local rr = self:compileExpr(f, e.r)
-        local r = self:allocReg(f)
-        self:emit(f, opname, r, lr, rr); return r
-    elseif k=="Index" then
-        local orr = self:compileExpr(f, e.obj)
-        local kr = self:compileExpr(f, e.key)
-        local r = self:allocReg(f)
-        if f.stackalloc and f.stackalloc[orr] then
-            self:emit(f, "TGET", r, orr, kr)
-        else
-            self:emit(f, "GETTABLE", r, orr, kr)
-        end
-        return r
-    elseif k=="Table" then
-        local r = self:allocReg(f); self:emit(f,"NEWTABLE",r)
-        local pos = 0
-        for _, fld in ipairs(e.fields) do
-            if fld.ftype=="pos" then
-                pos = pos + 1
-                local vr = self:compileExpr(f, fld.v)
-                local kr = self:allocReg(f); local ci=self:const(f,pos); self:emit(f,"LOADK",kr,ci)
-                self:emit(f, "SETTABLE", r, kr, vr)
-            elseif fld.ftype=="named" then
-                local vr = self:compileExpr(f, fld.v)
-                local kr = self:allocReg(f); local ci=self:const(f,fld.k); self:emit(f,"LOADK",kr,ci)
-                self:emit(f, "SETTABLE", r, kr, vr)
-            else
-                local kr = self:compileExpr(f, fld.k)
-                local vr = self:compileExpr(f, fld.v)
-                self:emit(f, "SETTABLE", r, kr, vr)
-            end
-        end
-        return r
-    elseif k=="CallExpr" then
-        local m = self:expandMacro(f, e)
-        if m then return m end
-        local base = f.regs
-        self:compileExpr(f, e.fn)
-        for _, a in ipairs(e.args) do self:compileExpr(f, a) end
-        self:emit(f, "CALL", base, #e.args, 1)
-        return base
-    elseif k=="MethodCall" then
-        local orr = self:compileExpr(f, e.obj)
-        local base = f.regs
-        local selfr = self:allocReg(f); self:emit(f,"MOVE",selfr,orr)
-        local kr = self:allocReg(f); local ci=self:const(f,e.name); self:emit(f,"LOADK",kr,ci)
-        local fnr = self:allocReg(f); self:emit(f,"GETTABLE",fnr,selfr,kr)
-        for _, a in ipairs(e.args) do self:compileExpr(f, a) end
-        self:emit(f, "CALL", fnr, #e.args + 1, 1)
-        return fnr
-    elseif k=="Function" then
-        local fi = self:compileFunction(e)
-        local r = self:allocReg(f); self:emit(f,"CLOSURE",r,fi); return r
-    end
-    error("cannot compile expression kind: "..tostring(k))
-end
+      return null;
+    }
+  }
 
-function Compiler:compileFunction(ast)
-    local f = self:newFunc(ast.params, ast.isVararg)
-    f.regs = #ast.params
-    self:compileBlock(f, ast.body)
-    if #f.code == 0 or f.code[#f.code].op ~= "RETURN" then
-        self:emit(f, "RETURN", 0, 0)
-    end
-    return #self.functions
-end
+  function xorByte(a, b) {
+    let r = 0, bit = 1;
+    for (let i = 0; i < 8; i++) {
+      if ((a & 1) !== (b & 1)) r += bit;
+      a = a >> 1; b = b >> 1; bit <<= 1;
+    }
+    return r;
+  }
 
-function Compiler:compileBlock(f, body)
-    for _, s in ipairs(body) do self:compileStmt(f, s) end
-end
+  function xorStrBuild(s, keyBytes) {
+    const out = [];
+    const klen = keyBytes.length;
+    for (let i = 0; i < s.length; i++) {
+      const k = keyBytes[i % klen];
+      out.push(String.fromCharCode(xorByte(s.charCodeAt(i), k)));
+    }
+    return out.join("");
+  }
 
-function Compiler:pushLoop(f, startPC)
-    f.loopStack = f.loopStack or {}
-    f.loopStack[#f.loopStack+1] = {start=startPC, breaks={}, continues={}}
-end
-function Compiler:popLoop(f)
-    local L = table.remove(f.loopStack)
-    for _, pc in ipairs(L.breaks) do f.code[pc].args[1] = #f.code - pc end
-    return L
-end
-function Compiler:doBreak(f)
-    if not f.loopStack or #f.loopStack == 0 then error("break outside loop") end
-    local L = f.loopStack[#f.loopStack]
-    L.breaks[#L.breaks+1] = self:emit(f, "JMP", 0)
-end
-function Compiler:doContinue(f)
-    if not f.loopStack or #f.loopStack == 0 then error("continue outside loop") end
-    local L = f.loopStack[#f.loopStack]
-    L.continues[#L.continues+1] = self:emit(f, "JMP", 0)
-end
+  function hexToBytes(hex) {
+    if (hex.length === 66 && hex.charAt(0) === "{") hex = hex.substring(1, hex.length - 1);
+    const bytes = [];
+    for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.substr(i, 2), 16));
+    return bytes;
+  }
 
-function Compiler:compileStmt(f, s)
-    local k = s.kind
-    if k=="Local" then
-        for i, name in ipairs(s.names) do
-            local r = self:allocReg(f)
-            if s.exprs[i] then
-                local er = self:compileExpr(f, s.exprs[i])
-                self:emit(f, "MOVE", r, er)
-            else
-                self:emit(f, "LOADNIL", r)
-            end
-        end
-    elseif k=="LocalFunction" then
-        local r = self:allocReg(f)
-        local fi = self:compileFunction(s.func)
-        self:emit(f, "CLOSURE", r, fi)
-    elseif k=="Assign" then
-        for i, tgt in ipairs(s.targets) do
-            local er = self:compileExpr(f, s.exprs[i] or {kind="Nil"})
-            if tgt.kind=="Name" then
-                local ci = self:const(f, tgt.name)
-                self:emit(f, "SETGLOBAL", er, ci)
-            else
-                local orr = self:compileExpr(f, tgt.obj)
-                local kr = self:compileExpr(f, tgt.key)
-                if f.stackalloc and f.stackalloc[orr] then
-                    self:emit(f, "TSET", orr, kr, er)
-                else
-                    self:emit(f, "SETTABLE", orr, kr, er)
-                end
-            end
-        end
-    elseif k=="ExprStat" then
-        self:compileExpr(f, s.expr)
-    elseif k=="Do" then
-        self:compileBlock(f, s.body)
-    elseif k=="Return" then
-        if #s.exprs == 0 then
-            self:emit(f, "RETURN", 0, 0)
-        else
-            local base = f.regs
-            for _, e in ipairs(s.exprs) do self:compileExpr(f, e) end
-            self:emit(f, "RETURN", base, #s.exprs)
-        end
-    elseif k=="If" then
-        local endJumps = {}
-        for i, clause in ipairs(s.clauses) do
-            local condr = self:compileExpr(f, clause.cond)
-            local jf = self:emit(f, "JMPF", condr, 0)
-            self:compileBlock(f, clause.body)
-            if i < #s.clauses or s.orelse then
-                endJumps[#endJumps+1] = self:emit(f, "JMP", 0)
-            end
-            f.code[jf].args[2] = #f.code - jf
-        end
-        if s.orelse then self:compileBlock(f, s.orelse) end
-        for _, j in ipairs(endJumps) do
-            f.code[j].args[1] = #f.code - j
-        end
-    elseif k=="While" then
-        local start = #f.code + 1
-        self:pushLoop(f, start)
-        local condr = self:compileExpr(f, s.cond)
-        local jf = self:emit(f, "JMPF", condr, 0)
-        self:compileBlock(f, s.body)
-        self:emit(f, "JMP", start - #f.code - 1)
-        f.code[jf].args[2] = #f.code - jf
-        local L = self:popLoop(f)
-        for _, pc in ipairs(L.continues) do f.code[pc].args[1] = start - pc - 1 end
-    elseif k=="Repeat" then
-        local start = #f.code + 1
-        self:pushLoop(f, start)
-        self:compileBlock(f, s.body)
-        local condr = self:compileExpr(f, s.cond)
-        local jf = self:emit(f, "JMPF", condr, 0)
-        f.code[jf].args[2] = start - jf - 1
-        local L = self:popLoop(f)
-        for _, pc in ipairs(L.continues) do f.code[pc].args[1] = start - pc - 1 end
-    elseif k=="NumFor" then
-        local varR = self:allocReg(f)
-        local fromR = self:compileExpr(f, s.from)
-        self:emit(f, "MOVE", varR, fromR)
-        local toR = self:compileExpr(f, s.to)
-        local stepR
-        if s.step then stepR = self:compileExpr(f, s.step)
-        else stepR = self:allocReg(f); self:emit(f, "LOADK", stepR, self:const(f, 1)) end
-        local start = #f.code + 1
-        self:pushLoop(f, start)
-        local condR = self:allocReg(f)
-        self:emit(f, "LE", condR, varR, toR)
-        local jf = self:emit(f, "JMPF", condR, 0)
-        self:compileBlock(f, s.body)
-        local addR = self:allocReg(f)
-        self:emit(f, "ADD", addR, varR, stepR)
-        self:emit(f, "MOVE", varR, addR)
-        self:emit(f, "JMP", start - (#f.code + 1))
-        f.code[jf].args[2] = #f.code - jf
-        local L = self:popLoop(f)
-        for _, pc in ipairs(L.continues) do f.code[pc].args[1] = (start) - pc - 1 end
-    elseif k=="GenFor" then
-        local iterR = self:allocReg(f)
-        local tblR = self:allocReg(f)
-        local ctlR = self:allocReg(f)
-        local e1 = self:compileExpr(f, s.exprs[1] or {kind="Nil"})
-        self:emit(f, "MOVE", iterR, e1)
-        if s.exprs[2] then
-            local e2 = self:compileExpr(f, s.exprs[2])
-            self:emit(f, "MOVE", tblR, e2)
-        else self:emit(f, "LOADNIL", tblR) end
-        if s.exprs[3] then
-            local e3 = self:compileExpr(f, s.exprs[3])
-            self:emit(f, "MOVE", ctlR, e3)
-        else self:emit(f, "LOADNIL", ctlR) end
-        local start = #f.code + 1
-        self:pushLoop(f, start)
-        local base = f.regs
-        local b1 = self:allocReg(f); self:emit(f,"MOVE",b1,iterR)
-        local b2 = self:allocReg(f); self:emit(f,"MOVE",b2,tblR)
-        local b3 = self:allocReg(f); self:emit(f,"MOVE",b3,ctlR)
-        local nres = #s.names
-        self:emit(f, "CALL", base, 2, nres)
-        for i, name in ipairs(s.names) do
-            local r = self:allocReg(f)
-            self:emit(f, "MOVE", r, base + i - 1)
-        end
-        local firstR = base
-        local nilR = self:allocReg(f); self:emit(f,"LOADNIL",nilR)
-        local cmpR = self:allocReg(f); self:emit(f,"EQ",cmpR,firstR,nilR)
-        local jt = self:emit(f, "JMPT", cmpR, 0)
-        self:compileBlock(f, s.body)
-        self:emit(f, "MOVE", ctlR, firstR)
-        self:emit(f, "JMP", start - (#f.code + 1))
-        f.code[jt].args[2] = #f.code - jt
-        local L = self:popLoop(f)
-        for _, pc in ipairs(L.continues) do f.code[pc].args[1] = start - pc - 1 end
-    elseif k=="Break" then
-        self:doBreak(f)
-    elseif k=="Continue" then
-        self:doContinue(f)
-    elseif k=="FunctionDecl" then
-        local fi = self:compileFunction(s.func)
-        if s.name.kind=="Name" then
-            local r = self:allocReg(f)
-            self:emit(f, "CLOSURE", r, fi)
-            local ci = self:const(f, s.name.name)
-            self:emit(f, "SETGLOBAL", r, ci)
-        else
-            local orr = self:compileExpr(f, s.name.obj)
-            local kr = self:compileExpr(f, s.name.key)
-            local r = self:allocReg(f)
-            self:emit(f, "CLOSURE", r, fi)
-            self:emit(f, "SETTABLE", orr, kr, r)
-        end
-    elseif k=="Goto" then
-        local pc = self:emit(f, "JMP", 0)
-        f.gotos = f.gotos or {}
-        f.gotos[#f.gotos+1] = {pc=pc, label=s.label}
-    elseif k=="Label" then
-        f.labels = f.labels or {}
-        f.labels[s.name] = #f.code + 1
-    end
-end
+  //=====================================================================
+  // SECTION 6: ENCRYPTION
+  //=====================================================================
+  function serializeConst(c) {
+    if (c.type === "number") {
+      if (Math.floor(c.v) === c.v && Math.abs(c.v) < 2147483648) return "N" + c.v;
+      return "D" + c.v;
+    }
+    if (c.type === "string") return "S" + c.v;
+    if (c.type === "boolean") return "B" + (c.v ? "1" : "0");
+    if (c.v == null) return "Z";
+    return "?" + String(c.v);
+  }
 
-local function resolveLabels(f)
-    if f.gotos and f.labels then
-        for _, g in ipairs(f.gotos) do
-            local target = f.labels[g.label]
-            if target then f.code[g.pc].args[1] = target - g.pc end
-        end
-    end
-end
+  function serializeFunc(f, opcodeMap) {
+    const parts = [];
+    parts.push("P" + f.params.length + ";V" + (f.isVararg ? 1 : 0) + ";R" + f.regs + ";N" + (f.isNative ? 1 : 0));
+    const consts = [];
+    for (const c of f.consts) consts.push(serializeConst(c));
+    parts.push("K" + consts.join("\x01"));
+    const code = [];
+    for (const ins of f.code) {
+      const op = opcodeMap[ins.op];
+      const argStr = ins.args.map(a => String(a)).join(",");
+      code.push(op + ":" + argStr);
+    }
+    parts.push("C" + code.join("\x02"));
+    return parts.join("\x03");
+  }
 
---=====================================================================
--- SECTION 6: ENCRYPTION LAYER
---=====================================================================
+  function makeSbox(rng) {
+    const s = [];
+    for (let i = 0; i < 256; i++) s.push(i);
+    return rng.shuffle(s);
+  }
 
-local Encrypt = {}
+  function applySbox(sbox, data) {
+    const out = [];
+    for (let i = 0; i < data.length; i++) out.push(String.fromCharCode(sbox[data.charCodeAt(i)]));
+    return out.join("");
+  }
 
-local function serializeConst(c)
-    if c.type=="number" then
-        if math.floor(c.v) == c.v and math.abs(c.v) < 2^31 then
-            return "N" .. string.format("%d", c.v)
-        else
-            return "D" .. string.format("%.17g", c.v)
-        end
-    elseif c.type=="string" then
-        return "S" .. c.v
-    elseif c.type=="boolean" then
-        return "B" .. (c.v and "1" or "0")
-    elseif c.v == nil then
-        return "Z"
-    end
-    return "?" .. tostring(c.v)
-end
+  function applyRot(data, rot) {
+    const out = [];
+    for (let i = 0; i < data.length; i++) {
+      const b = data.charCodeAt(i);
+      const r = ((b * Math.pow(2, rot)) % 256 + Math.floor(b / Math.pow(2, 8 - rot))) % 256;
+      out.push(String.fromCharCode(r));
+    }
+    return out.join("");
+  }
 
-local function serializeFunc(f, opcodeMap)
-    local parts = {}
-    parts[#parts+1] = string.format("P%d;V%d;R%d;N%d", #f.params, f.isVararg and 1 or 0, f.regs, f.isNative and 1 or 0)
-    local consts = {}
-    for i, c in ipairs(f.consts) do consts[i] = serializeConst(c) end
-    parts[#parts+1] = "K" .. table.concat(consts, "\1")
-    local code = {}
-    for i, ins in ipairs(f.code) do
-        local op = opcodeMap[ins.op]
-        local argStr = {}
-        for j, a in ipairs(ins.args) do argStr[j] = tostring(a) end
-        code[i] = op .. ":" .. table.concat(argStr, ",")
-    end
-    parts[#parts+1] = "C" .. table.concat(code, "\2")
-    return table.concat(parts, "\3")
-end
+  function checksum(data) {
+    let s = 0;
+    for (let i = 0; i < data.length; i++) {
+      s = (s * 31 + data.charCodeAt(i)) % 4294967291;
+    }
+    return s;
+  }
 
-local function xorByte(a, b)
-    local r = 0
-    local bit = 1
-    for _ = 1, 8 do
-        local aa = a % 2
-        local bb = b % 2
-        if aa ~= bb then r = r + bit end
-        a = math.floor(a / 2)
-        b = math.floor(b / 2)
-        bit = bit * 2
-    end
-    return r
-end
+  function xorBytesWithKey(data, key) {
+    const out = [];
+    const klen = key.length;
+    for (let i = 0; i < data.length; i++) {
+      out.push(String.fromCharCode(xorByte(data.charCodeAt(i), key.charCodeAt(i % klen))));
+    }
+    return out.join("");
+  }
 
-local function xorBytes(data, key)
-    local out = {}
-    local klen = #key
-    for i = 1, #data do
-        out[i] = string.char(xorByte(data:byte(i), key:byte(((i-1) % klen) + 1)))
-    end
-    return table.concat(out)
-end
+  function encryptBlob(plain, rng) {
+    const keyBytes = [];
+    for (let i = 0; i < 16; i++) keyBytes.push(rng.byte());
+    const key = String.fromCharCode(...keyBytes);
+    const sbox = makeSbox(rng);
+    let data = xorBytesWithKey(plain, key);
+    data = applySbox(sbox, data);
+    data = applyRot(data, 3);
+    const out = [];
+    for (let i = 0; i < data.length; i++) {
+      out.push(String.fromCharCode(xorByte(data.charCodeAt(i), i % 256)));
+    }
+    data = out.join("");
+    const sum = checksum(plain);
+    return { data, key, sbox, sum };
+  }
 
-local function make_sbox(rng)
-    local s = {}
-    for i = 0, 255 do s[i] = i end
-    rng:shuffle(s)
-    return s
-end
+  //=====================================================================
+  // SECTION 7: LOADER EMITTER
+  //=====================================================================
+  function emitByteString(s) {
+    const parts = [];
+    for (let i = 0; i < s.length; i++) parts.push("\\" + s.charCodeAt(i));
+    return '"' + parts.join("") + '"';
+  }
 
-local function apply_sbox(s, data)
-    local out = {}
-    for i = 1, #data do out[i] = string.char(s[data:byte(i)]) end
-    return table.concat(out)
-end
+  function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, preset, target, mainFi, integritySum) {
+    const nameFor = {};
+    for (const name in opcodeMap) nameFor[opcodeMap[name]] = name;
 
-local function apply_rot(data, rot)
-    local out = {}
-    for i = 1, #data do
-        local b = data:byte(i)
-        local r = ((b * 2^rot) % 256) + math.floor(b / 2^(8-rot))
-        out[i] = string.char(r % 256)
-    end
-    return table.concat(out)
-end
+    const dispatchOrder = [];
+    for (const k in nameFor) dispatchOrder.push(parseInt(k, 10));
+    rng.shuffle(dispatchOrder);
 
-local function checksum(data)
-    local s = 0
-    for i = 1, #data do
-        s = (s * 31 + data:byte(i)) % 4294967291
-    end
-    return s
-end
+    const sboxLit = [];
+    for (let i = 0; i < 256; i++) sboxLit.push(sbox[i]);
+    const sboxStr = "{" + sboxLit.join(",") + "}";
 
-function Encrypt.blob(plain, rng)
-    local key = {}
-    for i = 1, 16 do key[i] = string.char(rng:byte()) end
-    key = table.concat(key)
-    local sbox = make_sbox(rng)
-    local data = xorBytes(plain, key)
-    data = apply_sbox(sbox, data)
-    data = apply_rot(data, 3)
-    local out = {}
-    for i = 1, #data do
-        out[i] = string.char(xorByte(data:byte(i), i % 256))
-    end
-    data = table.concat(out)
-    local sum = checksum(plain)
-    return data, key, sbox, sum
-end
+    const keyLit = [];
+    for (let i = 0; i < key.length; i++) keyLit.push(key.charCodeAt(i));
+    const keyStr = "{" + keyLit.join(",") + "}";
 
---=====================================================================
--- SECTION 7: VM EMITTER
---=====================================================================
+    const L = [];
+    L.push("-- crustfuscated " + (preset || "standard"));
+    L.push("local unpack = table.unpack or unpack");
+    L.push("local __cf = {}");
+    L.push("do");
+    L.push("  local SBOX=" + sboxStr);
+    L.push("  local KEY=" + keyStr);
+    L.push("  local BLOB=" + emitByteString(encryptedBlob));
+    L.push("  local INTEGRITY=" + integritySum);
+    L.push("  local function unxor(b,k) local r=0 local bit=1 for _=1,8 do local aa=b%2 local bb=k%2 if aa~=bb then r=r+bit end b=math.floor(b/2) k=math.floor(k/2) bit=bit*2 end return r end");
+    L.push("  local function unrot(b,r) return (b % 2^r) * 2^(8-r) + math.floor(b/2^r) end");
+    L.push("  local function invsbox(b) for i=0,255 do if SBOX[i+1]==b then return i end end return b end");
+    L.push("  local d={}");
+    L.push("  for i=1,#BLOB do d[i]=BLOB:byte(i) end");
+    L.push("  for i=1,#d do d[i]=unxor(d[i],(i-1)%256) end");
+    L.push("  for i=1,#d do d[i]=unrot(d[i],3) end");
+    L.push("  for i=1,#d do d[i]=invsbox(d[i]) end");
+    L.push("  local klen=#KEY");
+    L.push("  for i=1,#d do d[i]=unxor(d[i],KEY[((i-1)%klen)+1]) end");
+    L.push("  local plain='' for i=1,#d do plain=plain..string.char(d[i]) end");
+    L.push("  local sum=0 for i=1,#plain do sum=(sum*31+plain:byte(i))%4294967291 end");
+    L.push("  if sum ~= INTEGRITY then error('crustfuscate: tamper detected') end");
+    L.push("  __cf.plain=plain");
+    L.push("end");
 
-local function emitByteString(s)
-    local parts = {}
-    for i = 1, #s do parts[i] = string.format("\\%d", s:byte(i)) end
-    return '"' .. table.concat(parts) .. '"'
-end
+    L.push("local __funcs = {}");
+    L.push("do");
+    L.push("  local plain=__cf.plain");
+    L.push("  local fi=1");
+    L.push("  while true do");
+    L.push("    local s=string.find(plain,'\\4',fi,true)");
+    L.push("    local chunk");
+    L.push("    if s then chunk=plain:sub(fi,s-1); fi=s+1 else chunk=plain:sub(fi); fi=nil end");
+    L.push("    if #chunk>0 then");
+    L.push("      local header, constsStr, codeStr = chunk:match('([^\\3]*)\\3K([^\\3]*)\\3C(.*)$')");
+    L.push("      local nparams, vararg, regs, native = header:match('P(%d+);V(%d);R(%d+);N(%d+)')");
+    L.push("      nparams=tonumber(nparams); vararg=tonumber(vararg)==1; regs=tonumber(regs); native=tonumber(native)==1");
+    L.push("      local consts={}");
+    L.push("      if #constsStr>0 then");
+    L.push("        local i=1");
+    L.push("        while true do");
+    L.push("          local e=string.find(constsStr,'\\1',i,true)");
+    L.push("          local c");
+    L.push("          if e then c=constsStr:sub(i,e-1); i=e+1 else c=constsStr:sub(i); i=nil end");
+    L.push("          if #c>0 then");
+    L.push("            local t=c:sub(1,1); local v=c:sub(2)");
+    L.push("            if t=='N' then consts[#consts+1]=tonumber(v)");
+    L.push("            elseif t=='D' then consts[#consts+1]=tonumber(v)");
+    L.push("            elseif t=='S' then consts[#consts+1]=v");
+    L.push("            elseif t=='B' then consts[#consts+1]=(v=='1')");
+    L.push("            else consts[#consts+1]=nil end");
+    L.push("          end");
+    L.push("          if not i then break end");
+    L.push("        end");
+    L.push("      end");
+    L.push("      local code={}");
+    L.push("      if #codeStr>0 then");
+    L.push("        local i=1");
+    L.push("        while true do");
+    L.push("          local e=string.find(codeStr,'\\2',i,true)");
+    L.push("          local c");
+    L.push("          if e then c=codeStr:sub(i,e-1); i=e+1 else c=codeStr:sub(i); i=nil end");
+    L.push("          if #c>0 then");
+    L.push("            local opStr,argStr = c:match('([^:]+):(.*)')");
+    L.push("            local args={}");
+    L.push("            if #argStr>0 then");
+    L.push("              local j=1");
+    L.push("              while true do");
+    L.push("                local p=string.find(argStr,',',j,true)");
+    L.push("                local a");
+    L.push("                if p then a=argStr:sub(j,p-1); j=p+1 else a=argStr:sub(j); j=nil end");
+    L.push("                local n=tonumber(a)");
+    L.push("                if n then args[#args+1]=n else args[#args+1]=a end");
+    L.push("                if not j then break end");
+    L.push("              end");
+    L.push("            end");
+    L.push("            code[#code+1]={op=tonumber(opStr), args=args}");
+    L.push("          end");
+    L.push("          if not i then break end");
+    L.push("        end");
+    L.push("      end");
+    L.push("      __funcs[#__funcs+1]={nparams=nparams, vararg=vararg, regs=regs, native=native, consts=consts, code=code}");
+    L.push("    end");
+    L.push("    if not fi then break end");
+    L.push("  end");
+    L.push("end");
 
-local function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, preset, target, mainFi, integritySum)
-    local nameFor = {}
-    for name, idx in pairs(opcodeMap) do nameFor[idx] = name end
+    L.push("local function __verify()");
+    L.push("  local h=0");
+    L.push("  for i,F in ipairs(__funcs) do");
+    L.push("    h=(h*31 + F.regs + F.nparams + #F.code) % 4294967291");
+    L.push("    for j,ins in ipairs(F.code) do h=(h*31 + ins.op) % 4294967291 end");
+    L.push("  end");
+    L.push("  if h ~= INTEGRITY % 4294967291 then");
+    L.push("    error('crustfuscate: integrity failure')");
+    L.push("  end");
+    L.push("end");
+    L.push("pcall(__verify)");
 
-    local dispatchOrder = {}
-    for k in pairs(nameFor) do dispatchOrder[#dispatchOrder+1] = k end
-    rng:shuffle(dispatchOrder)
-
-    local sboxLit = {}
-    for i = 0, 255 do sboxLit[i+1] = tostring(sbox[i]) end
-    local sboxStr = "{" .. table.concat(sboxLit, ",") .. "}"
-
-    local keyLit = {}
-    for i = 1, #key do keyLit[i] = tostring(key:byte(i)) end
-    local keyStr = "{" .. table.concat(keyLit, ",") .. "}"
-
-    local L = {}
-    L[#L+1] = "-- crustfuscated "..(preset or "standard")
-    L[#L+1] = "local unpack = table.unpack or unpack"
-    L[#L+1] = "local __cf = {}"
-    L[#L+1] = "do"
-    L[#L+1] = "  local SBOX="..sboxStr
-    L[#L+1] = "  local KEY="..keyStr
-    L[#L+1] = "  local BLOB="..emitByteString(encryptedBlob)
-    L[#L+1] = "  local INTEGRITY="..tostring(integritySum)
-    L[#L+1] = "  local function unxor(b,k) local r=0 local bit=1 for _=1,8 do local aa=b%2 local bb=k%2 if aa~=bb then r=r+bit end b=math.floor(b/2) k=math.floor(k/2) bit=bit*2 end return r end"
-    L[#L+1] = "  local function unrot(b,r) return (b % 2^r) * 2^(8-r) + math.floor(b/2^r) end"
-    L[#L+1] = "  local function invsbox(b) for i=0,255 do if SBOX[i+1]==b then return i end end return b end"
-    L[#L+1] = "  local d={}"
-    L[#L+1] = "  for i=1,#BLOB do d[i]=BLOB:byte(i) end"
-    L[#L+1] = "  for i=1,#d do d[i]=unxor(d[i],(i-1)%256) end"
-    L[#L+1] = "  for i=1,#d do d[i]=unrot(d[i],3) end"
-    L[#L+1] = "  for i=1,#d do d[i]=invsbox(d[i]) end"
-    L[#L+1] = "  local klen=#KEY"
-    L[#L+1] = "  for i=1,#d do d[i]=unxor(d[i],KEY[((i-1)%klen)+1]) end"
-    L[#L+1] = "  local plain='' for i=1,#d do plain=plain..string.char(d[i]) end"
-    L[#L+1] = "  local sum=0 for i=1,#plain do sum=(sum*31+plain:byte(i))%4294967291 end"
-    L[#L+1] = "  if sum ~= INTEGRITY then error('crustfuscate: tamper detected') end"
-    L[#L+1] = "  __cf.plain=plain"
-    L[#L+1] = "end"
-
-    L[#L+1] = "local __funcs = {}"
-    L[#L+1] = "do"
-    L[#L+1] = "  local plain=__cf.plain"
-    L[#L+1] = "  local fi=1"
-    L[#L+1] = "  while true do"
-    L[#L+1] = "    local s=string.find(plain,'\\4',fi,true)"
-    L[#L+1] = "    local chunk"
-    L[#L+1] = "    if s then chunk=plain:sub(fi,s-1); fi=s+1 else chunk=plain:sub(fi); fi=nil end"
-    L[#L+1] = "    if #chunk>0 then"
-    L[#L+1] = "      local header, constsStr, codeStr = chunk:match('([^\\3]*)\\3K([^\\3]*)\\3C(.*)$')"
-    L[#L+1] = "      local nparams, vararg, regs, native = header:match('P(%d+);V(%d);R(%d+);N(%d+)')"
-    L[#L+1] = "      nparams=tonumber(nparams); vararg=tonumber(vararg)==1; regs=tonumber(regs); native=tonumber(native)==1"
-    L[#L+1] = "      local consts={}"
-    L[#L+1] = "      if #constsStr>0 then"
-    L[#L+1] = "        local i=1"
-    L[#L+1] = "        while true do"
-    L[#L+1] = "          local e=string.find(constsStr,'\\1',i,true)"
-    L[#L+1] = "          local c"
-    L[#L+1] = "          if e then c=constsStr:sub(i,e-1); i=e+1 else c=constsStr:sub(i); i=nil end"
-    L[#L+1] = "          if #c>0 then"
-    L[#L+1] = "            local t=c:sub(1,1); local v=c:sub(2)"
-    L[#L+1] = "            if t=='N' then consts[#consts+1]=tonumber(v)"
-    L[#L+1] = "            elseif t=='D' then consts[#consts+1]=tonumber(v)"
-    L[#L+1] = "            elseif t=='S' then consts[#consts+1]=v"
-    L[#L+1] = "            elseif t=='B' then consts[#consts+1]=(v=='1')"
-    L[#L+1] = "            else consts[#consts+1]=nil end"
-    L[#L+1] = "          end"
-    L[#L+1] = "          if not i then break end"
-    L[#L+1] = "        end"
-    L[#L+1] = "      end"
-    L[#L+1] = "      local code={}"
-    L[#L+1] = "      if #codeStr>0 then"
-    L[#L+1] = "        local i=1"
-    L[#L+1] = "        while true do"
-    L[#L+1] = "          local e=string.find(codeStr,'\\2',i,true)"
-    L[#L+1] = "          local c"
-    L[#L+1] = "          if e then c=codeStr:sub(i,e-1); i=e+1 else c=codeStr:sub(i); i=nil end"
-    L[#L+1] = "          if #c>0 then"
-    L[#L+1] = "            local opStr,argStr = c:match('([^:]+):(.*)')"
-    L[#L+1] = "            local args={}"
-    L[#L+1] = "            if #argStr>0 then"
-    L[#L+1] = "              local j=1"
-    L[#L+1] = "              while true do"
-    L[#L+1] = "                local p=string.find(argStr,',',j,true)"
-    L[#L+1] = "                local a"
-    L[#L+1] = "                if p then a=argStr:sub(j,p-1); j=p+1 else a=argStr:sub(j); j=nil end"
-    L[#L+1] = "                local n=tonumber(a)"
-    L[#L+1] = "                if n then args[#args+1]=n else args[#args+1]=a end"
-    L[#L+1] = "                if not j then break end"
-    L[#L+1] = "              end"
-    L[#L+1] = "            end"
-    L[#L+1] = "            code[#code+1]={op=tonumber(opStr), args=args}"
-    L[#L+1] = "          end"
-    L[#L+1] = "          if not i then break end"
-    L[#L+1] = "        end"
-    L[#L+1] = "      end"
-    L[#L+1] = "      __funcs[#__funcs+1]={nparams=nparams, vararg=vararg, regs=regs, native=native, consts=consts, code=code}"
-    L[#L+1] = "    end"
-    L[#L+1] = "    if not fi then break end"
-    L[#L+1] = "  end"
-    L[#L+1] = "end"
-
-    L[#L+1] = "local function __verify()"
-    L[#L+1] = "  local h=0"
-    L[#L+1] = "  for i,F in ipairs(__funcs) do"
-    L[#L+1] = "    h=(h*31 + F.regs + F.nparams + #F.code) % 4294967291"
-    L[#L+1] = "    for j,ins in ipairs(F.code) do h=(h*31 + ins.op) % 4294967291 end"
-    L[#L+1] = "  end"
-    L[#L+1] = "  if h ~= INTEGRITY % 4294967291 then"
-    L[#L+1] = "    error('crustfuscate: integrity failure')"
-    L[#L+1] = "  end"
-    L[#L+1] = "end"
-    L[#L+1] = "pcall(__verify)"
-
-    L[#L+1] = [[
-local function unpackHelper(t, i, j)
+    L.push(
+`local function unpackHelper(t, i, j)
   if i == nil then i = 1 end
   if j == nil then j = #t end
   local out = {}
@@ -1888,219 +1659,170 @@ local function callFunc(fi, ...)
     local ins = code[pc]
     local op = ins.op
     local a = ins.args
-]]
+`);
 
-    L[#L+1] = "    if false then"
-    for _, idx in ipairs(dispatchOrder) do
-        local name = nameFor[idx]
-        L[#L+1] = string.format("    elseif op == %d then", idx)
-        local h = {}
-        if name == "LOADK" then h = {"R[a[1]+1] = K[a[2]+1]"}
-        elseif name == "LOADNIL" then h = {"R[a[1]+1] = nil"}
-        elseif name == "LOADBOOL" then h = {"R[a[1]+1] = a[2]"}
-        elseif name == "MOVE" then h = {"R[a[1]+1] = R[a[2]+1]"}
-        elseif name == "ADD" then h = {"R[a[1]+1] = R[a[2]+1] + R[a[3]+1]"}
-        elseif name == "SUB" then h = {"R[a[1]+1] = R[a[2]+1] - R[a[3]+1]"}
-        elseif name == "MUL" then h = {"R[a[1]+1] = R[a[2]+1] * R[a[3]+1]"}
-        elseif name == "DIV" then h = {"R[a[1]+1] = R[a[2]+1] / R[a[3]+1]"}
-        elseif name == "MOD" then h = {"R[a[1]+1] = R[a[2]+1] % R[a[3]+1]"}
-        elseif name == "POW" then h = {"R[a[1]+1] = R[a[2]+1] ^ R[a[3]+1]"}
-        elseif name == "IDIV" then h = {"R[a[1]+1] = math.floor(R[a[2]+1] / R[a[3]+1])"}
-        elseif name == "BAND" then h = {"R[a[1]+1] = R[a[2]+1]"}
-        elseif name == "BOR" then h = {"R[a[1]+1] = R[a[2]+1]"}
-        elseif name == "BXOR" then h = {"R[a[1]+1] = 0"}
-        elseif name == "SHL" then h = {"R[a[1]+1] = R[a[2]+1] * 2^R[a[3]+1]"}
-        elseif name == "SHR" then h = {"R[a[1]+1] = math.floor(R[a[2]+1] / 2^R[a[3]+1])"}
-        elseif name == "UNM" then h = {"R[a[1]+1] = -R[a[2]+1]"}
-        elseif name == "NOT" then h = {"R[a[1]+1] = not R[a[2]+1]"}
-        elseif name == "LEN" then h = {"R[a[1]+1] = #R[a[2]+1]"}
-        elseif name == "BNOT" then h = {"R[a[1]+1] = -R[a[2]+1]-1"}
-        elseif name == "CONCAT" then h = {"R[a[1]+1] = tostring(R[a[2]+1])..tostring(R[a[3]+1])"}
-        elseif name == "EQ" then h = {"R[a[1]+1] = (R[a[2]+1] == R[a[3]+1])"}
-        elseif name == "NE" then h = {"R[a[1]+1] = (R[a[2]+1] ~= R[a[3]+1])"}
-        elseif name == "LT" then h = {"R[a[1]+1] = (R[a[2]+1] < R[a[3]+1])"}
-        elseif name == "LE" then h = {"R[a[1]+1] = (R[a[2]+1] <= R[a[3]+1])"}
-        elseif name == "GT" then h = {"R[a[1]+1] = (R[a[2]+1] > R[a[3]+1])"}
-        elseif name == "GE" then h = {"R[a[1]+1] = (R[a[2]+1] >= R[a[3]+1])"}
-        elseif name == "JMP" then h = {"pc = pc + a[1]"}
-        elseif name == "JMPT" then h = {"if R[a[1]+1] then pc = pc + a[2] end"}
-        elseif name == "JMPF" then h = {"if not R[a[1]+1] then pc = pc + a[2] end"}
-        elseif name == "CALL" then
-            h = {
-                "local base=a[1]+1",
-                "local nargs2=a[2]",
-                "local nres=a[3]",
-                "local fn=R[base]",
-                "local results={fn(unpack(R, base+1, base+nargs2))}",
-                "for k=1,nres do if results[k]~=nil then R[base+k-1]=results[k] end end",
-            }
-        elseif name == "RETURN" then
-            h = {
-                "local base=a[1]+1",
-                "local n=a[2]",
-                "if n==0 then return end",
-                "return unpack(R, base, base+n-1)",
-            }
-        elseif name == "NEWTABLE" then h = {"R[a[1]+1] = {}"}
-        elseif name == "GETTABLE" then h = {"R[a[1]+1] = R[a[2]+1][R[a[3]+1]]"}
-        elseif name == "SETTABLE" then h = {"R[a[1]+1][R[a[2]+1]] = R[a[3]+1]"}
-        elseif name == "GETGLOBAL" then h = {"do local nm=K[a[2]+1] if _ENV then R[a[1]+1]=_ENV[nm] else R[a[1]+1]=_G[nm] end end"}
-        elseif name == "SETGLOBAL" then h = {"do local nm=K[a[2]+1] if _ENV then _ENV[nm]=R[a[1]+1] else _G[nm]=R[a[1]+1] end end"}
-        elseif name == "GETUPVAL" then h = {"R[a[1]+1] = nil"}
-        elseif name == "SETUPVAL" then h = {"-- noop"}
-        elseif name == "CLOSURE" then h = {"R[a[1]+1] = function(...) return callFunc(a[2], ...) end"}
-        elseif name == "VARARG" then
-            h = {"local n=a[2]", "for k=1,n do R[a[1]+k] = va[k] end"}
-        elseif name == "MORPH" then
-            h = {
-                "if a[4]==1 then",
-                "  local ok,res=pcall(function() return callFunc(a[2]) end)",
-                "  if not ok or res~=K[a[3]+1] then error('crustfuscate: precheck failed') end",
-                "  R[a[1]+1]=res",
-                "elseif a[4]==2 then",
-                "  R[a[1]+1]=R[a[2]+1]",
-                "elseif a[4]==3 then",
-                "  local kt=a[3]",
-                "  R[a[1]+1]=morphEval(R[a[2]+1], kt, 3)",
-                "else",
-                "  local kt=a[3]",
-                "  if type(kt)=='number' then kt={kt} end",
-                "  R[a[1]+1]=morphEval(R[a[2]+1], kt, 1)",
-                "end",
-            }
-        elseif name == "DUMMY" then h = {"-- dummy"}
-        elseif name == "CRASH" then h = {"error('crustfuscate: crash')"}
-        elseif name == "TNEW" then
-            h = {
-                "local sz=a[2]",
-                "local base=(a[3]==0) and 0 or 1",
-                "local arr={}",
-                "for k=base,base+sz-1 do arr[k]=nil end",
-                "stackallocs[a[1]+1]={arr=arr, base=base, size=sz}",
-                "R[a[1]+1]=stackallocs[a[1]+1]",
-            }
-        elseif name == "TGET" then
-            h = {"local h=stackallocs[a[2]+1]", "R[a[1]+1]=h.arr[R[a[3]+1]]"}
-        elseif name == "TSET" then
-            h = {"local h=stackallocs[a[1]+1]", "h.arr[R[a[2]+1]]=R[a[3]+1]"}
-        elseif name == "TLEN" then
-            h = {"local h=stackallocs[a[2]+1]", "R[a[1]+1]=h.size"}
-        elseif name == "TPUSH" then
-            h = {"local h=stackallocs[a[1]+1]", "h.size=h.size+1",
-                 "h.arr[h.base+h.size-1]=R[a[2]+1]"}
-        elseif name == "TPOP" then
-            h = {"local h=stackallocs[a[1]+1]",
-                 "R[a[2]+1]=h.arr[h.base+h.size-1]",
-                 "h.arr[h.base+h.size-1]=nil",
-                 "h.size=h.size-1"}
-        end
-        for _, line in ipairs(h) do L[#L+1] = line end
-    end
-    L[#L+1] = "    end"
-    L[#L+1] = "    pc = pc + 1"
-    L[#L+1] = "  end"
-    L[#L+1] = "end"
-    L[#L+1] = string.format("return callFunc(%d)", mainFi)
-    L[#L+1] = "end"
+    L.push("    if false then");
+    for (const idx of dispatchOrder) {
+      const name = nameFor[idx];
+      L.push("    elseif op == " + idx + " then");
+      const h = handlerFor(name);
+      for (const line of h) L.push(line);
+    }
+    L.push("    end");
+    L.push("    pc = pc + 1");
+    L.push("  end");
+    L.push("end");
+    L.push("return callFunc(" + mainFi + ")");
+    L.push("end");
 
-    return table.concat(L, "\n")
-end
+    return L.join("\n");
+  }
 
---=====================================================================
--- SECTION 8: BUILDER
---=====================================================================
+  function handlerFor(name) {
+    switch (name) {
+      case "LOADK": return ["R[a[1]+1] = K[a[2]+1]"];
+      case "LOADNIL": return ["R[a[1]+1] = nil"];
+      case "LOADBOOL": return ["R[a[1]+1] = a[2]"];
+      case "MOVE": return ["R[a[1]+1] = R[a[2]+1]"];
+      case "ADD": return ["R[a[1]+1] = R[a[2]+1] + R[a[3]+1]"];
+      case "SUB": return ["R[a[1]+1] = R[a[2]+1] - R[a[3]+1]"];
+      case "MUL": return ["R[a[1]+1] = R[a[2]+1] * R[a[3]+1]"];
+      case "DIV": return ["R[a[1]+1] = R[a[2]+1] / R[a[3]+1]"];
+      case "MOD": return ["R[a[1]+1] = R[a[2]+1] % R[a[3]+1]"];
+      case "POW": return ["R[a[1]+1] = R[a[2]+1] ^ R[a[3]+1]"];
+      case "IDIV": return ["R[a[1]+1] = math.floor(R[a[2]+1] / R[a[3]+1])"];
+      case "BAND": return ["R[a[1]+1] = R[a[2]+1]"];
+      case "BOR": return ["R[a[1]+1] = R[a[2]+1]"];
+      case "BXOR": return ["R[a[1]+1] = 0"];
+      case "SHL": return ["R[a[1]+1] = R[a[2]+1] * 2^R[a[3]+1]"];
+      case "SHR": return ["R[a[1]+1] = math.floor(R[a[2]+1] / 2^R[a[3]+1])"];
+      case "UNM": return ["R[a[1]+1] = -R[a[2]+1]"];
+      case "NOT": return ["R[a[1]+1] = not R[a[2]+1]"];
+      case "LEN": return ["R[a[1]+1] = #R[a[2]+1]"];
+      case "BNOT": return ["R[a[1]+1] = -R[a[2]+1]-1"];
+      case "CONCAT": return ["R[a[1]+1] = tostring(R[a[2]+1])..tostring(R[a[3]+1])"];
+      case "EQ": return ["R[a[1]+1] = (R[a[2]+1] == R[a[3]+1])"];
+      case "NE": return ["R[a[1]+1] = (R[a[2]+1] ~= R[a[3]+1])"];
+      case "LT": return ["R[a[1]+1] = (R[a[2]+1] < R[a[3]+1])"];
+      case "LE": return ["R[a[1]+1] = (R[a[2]+1] <= R[a[3]+1])"];
+      case "GT": return ["R[a[1]+1] = (R[a[2]+1] > R[a[3]+1])"];
+      case "GE": return ["R[a[1]+1] = (R[a[2]+1] >= R[a[3]+1])"];
+      case "JMP": return ["pc = pc + a[1]"];
+      case "JMPT": return ["if R[a[1]+1] then pc = pc + a[2] end"];
+      case "JMPF": return ["if not R[a[1]+1] then pc = pc + a[2] end"];
+      case "CALL": return [
+        "local base=a[1]+1",
+        "local nargs2=a[2]",
+        "local nres=a[3]",
+        "local fn=R[base]",
+        "local results={fn(unpack(R, base+1, base+nargs2))}",
+        "for k=1,nres do if results[k]~=nil then R[base+k-1]=results[k] end end",
+      ];
+      case "RETURN": return [
+        "local base=a[1]+1",
+        "local n=a[2]",
+        "if n==0 then return end",
+        "return unpack(R, base, base+n-1)",
+      ];
+      case "NEWTABLE": return ["R[a[1]+1] = {}"];
+      case "GETTABLE": return ["R[a[1]+1] = R[a[2]+1][R[a[3]+1]]"];
+      case "SETTABLE": return ["R[a[1]+1][R[a[2]+1]] = R[a[3]+1]"];
+      case "GETGLOBAL": return ["do local nm=K[a[2]+1] if _ENV then R[a[1]+1]=_ENV[nm] else R[a[1]+1]=_G[nm] end end"];
+      case "SETGLOBAL": return ["do local nm=K[a[2]+1] if _ENV then _ENV[nm]=R[a[1]+1] else _G[nm]=R[a[1]+1] end end"];
+      case "GETUPVAL": return ["R[a[1]+1] = nil"];
+      case "SETUPVAL": return ["-- noop"];
+      case "CLOSURE": return ["R[a[1]+1] = function(...) return callFunc(a[2], ...) end"];
+      case "VARARG": return ["local n=a[2]", "for k=1,n do R[a[1]+k] = va[k] end"];
+      case "MORPH": return [
+        "if a[4]==1 then",
+        "  local ok,res=pcall(function() return callFunc(a[2]) end)",
+        "  if not ok or res~=K[a[3]+1] then error('crustfuscate: precheck failed') end",
+        "  R[a[1]+1]=res",
+        "elseif a[4]==2 then",
+        "  R[a[1]+1]=R[a[2]+1]",
+        "elseif a[4]==3 then",
+        "  local kt=a[3]",
+        "  R[a[1]+1]=morphEval(R[a[2]+1], kt, 3)",
+        "else",
+        "  local kt=a[3]",
+        "  if type(kt)=='number' then kt={kt} end",
+        "  R[a[1]+1]=morphEval(R[a[2]+1], kt, 1)",
+        "end",
+      ];
+      case "DUMMY": return ["-- dummy"];
+      case "CRASH": return ["error('crustfuscate: crash')"];
+      case "TNEW": return [
+        "local sz=a[2]",
+        "local base=(a[3]==0) and 0 or 1",
+        "local arr={}",
+        "for k=base,base+sz-1 do arr[k]=nil end",
+        "stackallocs[a[1]+1]={arr=arr, base=base, size=sz}",
+        "R[a[1]+1]=stackallocs[a[1]+1]",
+      ];
+      case "TGET": return ["local h=stackallocs[a[2]+1]", "R[a[1]+1]=h.arr[R[a[3]+1]]"];
+      case "TSET": return ["local h=stackallocs[a[1]+1]", "h.arr[R[a[2]+1]]=R[a[3]+1]"];
+      case "TLEN": return ["local h=stackallocs[a[2]+1]", "R[a[1]+1]=h.size"];
+      case "TPUSH": return ["local h=stackallocs[a[1]+1]", "h.size=h.size+1", "h.arr[h.base+h.size-1]=R[a[2]+1]"];
+      case "TPOP": return ["local h=stackallocs[a[1]+1]", "R[a[2]+1]=h.arr[h.base+h.size-1]", "h.arr[h.base+h.size-1]=nil", "h.size=h.size-1"];
+      default: return ["-- unknown op " + name];
+    }
+  }
 
-local Builder = {}
+  //=====================================================================
+  // SECTION 8: BUILDER
+  //=====================================================================
+  function build(source, opts) {
+    opts = opts || {};
+    const preset = opts.preset || "standard";
+    const target = opts.target || "lua51";
+    const seed = opts.seed;
 
-function Builder.build(source, opts)
-    opts = opts or {}
-    local preset = opts.preset or "standard"
-    local target = opts.target or "lua51"
-    local seed = opts.seed
+    if (typeof source === "string" &&
+        source.indexOf("-- crustfuscated") !== -1 &&
+        source.indexOf("local __cf") !== -1) {
+      throw new Error("input already looks obfuscated; refusing to re-obfuscate");
+    }
 
-    -- Refuse to re-obfuscate output (prevents deep recursion on paste-back)
-    if type(source) == "string"
-       and source:find("-- crustfuscated", 1, true)
-       and source:find("local __cf", 1, true) then
-        error("input already looks obfuscated; refusing to re-obfuscate")
-    end
+    const rng = makeRng(seed);
+    const tokens = new Lexer(source).tokenize();
+    const ast = new Parser(tokens).parseChunk();
+    checkReserved(ast);
 
-    local rng = make_rng(seed)
+    const density = ({ fast: 0, standard: 2, strong: 4, max: 7 })[preset];
+    if (density === undefined) throw new Error("unknown preset: " + preset);
+    if (density > 0) injectJunk(ast, rng, density);
+    if (preset === "strong" || preset === "max" || preset === "standard") applyFlatten(ast, rng);
 
-    local tokens = Lexer.new(source):tokenize()
-    local ast = Parser.new(tokens):parseChunk()
-    check_reserved(ast)
+    const compiler = new Compiler(rng);
+    const mainFi = compiler.compileFunction(ast);
 
-    local density = ({fast=0, standard=2, strong=4, max=7})[preset] or 2
-    if density > 0 then
-        Junk.inject(ast, rng, density)
-    end
-    if preset == "strong" or preset == "max" or preset == "standard" then
-        Flatten.apply(ast, rng)
-    end
+    for (const f of compiler.functions) {
+      if (f.gotos && f.labels) {
+        for (const g of f.gotos) {
+          const target_pc = f.labels[g.label];
+          if (target_pc) f.code[g.pc - 1].args[0] = target_pc - g.pc;
+        }
+      }
+    }
 
-    local compiler = Compiler.new(rng)
-    local mainFi = compiler:compileFunction(ast)
+    const opcodeMap = {};
+    const used = new Set();
+    for (const name of ISA) {
+      let idx;
+      do { idx = rng.int(10, 250); } while (used.has(idx));
+      used.add(idx);
+      opcodeMap[name] = idx;
+    }
 
-    for _, f in ipairs(compiler.functions) do resolveLabels(f) end
+    const fnParts = [];
+    for (const f of compiler.functions) fnParts.push(serializeFunc(f, opcodeMap));
+    const plain = fnParts.join("\x04");
 
-    local opcodeMap = {}
-    local used = {}
-    for _, name in ipairs(ISA) do
-        local idx
-        repeat idx = rng:int(10, 250) until not used[idx]
-        used[idx] = true
-        opcodeMap[name] = idx
-    end
+    const { data: blob, key, sbox, sum } = encryptBlob(plain, rng);
+    return genLoader(rng, blob, key, sbox, opcodeMap, preset, target, mainFi, sum);
+  }
 
-    local fnParts = {}
-    for _, f in ipairs(compiler.functions) do
-        fnParts[#fnParts+1] = serializeFunc(f, opcodeMap)
-    end
-    local plain = table.concat(fnParts, "\4")
-
-    local blob, key, sbox, sum = Encrypt.blob(plain, rng)
-
-    return genLoader(rng, blob, key, sbox, opcodeMap, preset, target, mainFi, sum)
-end
-
---=====================================================================
--- SECTION 9: CLI
---=====================================================================
-
-local function cli(args)
-    local opts = {target="lua51", preset="standard", output="out.lua", verbose=false}
-    local i = 1
-    while i <= #args do
-        local a = args[i]
-        if a=="--input" or a=="-i" then i=i+1; opts.input=args[i]
-        elseif a=="--output" or a=="-o" then i=i+1; opts.output=args[i]
-        elseif a=="--target" or a=="-t" then i=i+1; opts.target=args[i]
-        elseif a=="--preset" or a=="-p" then i=i+1; opts.preset=args[i]
-        elseif a=="--seed" or a=="-s" then i=i+1; opts.seed=tonumber(args[i])
-        elseif a=="--verbose" or a=="-v" then opts.verbose=true
-        elseif a=="--help" or a=="-h" then
-            print("Crustfuscate v1.1")
-            print("Usage: crustfuscate.lua --input file.lua [--output out.lua] [--target lua51|lua54|luau] [--preset fast|standard|strong|max] [--seed N]")
-            return
-        else error("unknown arg: "..tostring(a)) end
-        i = i + 1
-    end
-    if not opts.input then error("--input required") end
-    local f = assert(io.open(opts.input, "rb"))
-    local src = f:read("*a"); f:close()
-    local out = Builder.build(src, opts)
-    local of = assert(io.open(opts.output, "wb"))
-    of:write(out); of:close()
-    if opts.verbose then
-        print(string.format("[crustfuscate] %s -> %s | %d bytes", opts.input, opts.output, #out))
-    end
-end
-
-if arg and arg[0] and (arg[0]:match("crustfuscate") or #arg > 0) then
-    cli(arg)
-end
-
-Crustfuscate.build = Builder.build
-Crustfuscate.version = "1.1"
-return Crustfuscate
+  const Crustfuscate = { build, version: "1.2-js" };
+  if (typeof module !== "undefined" && module.exports) module.exports = Crustfuscate;
+  else global.Crustfuscate = Crustfuscate;
+})(typeof self !== "undefined" ? self : this);
