@@ -569,7 +569,7 @@
       <div class="header-actions">
         <button class="status-pill" id="engineStatusBtn" title="Engine connection">
           <span class="dot" id="statusDot"></span>
-          <span id="statusText">Loading engine…</span>
+          <span id="statusText">Booting…</span>
         </button>
 
         <button class="btn btn-primary" id="obfuscateBtn" disabled>
@@ -716,7 +716,7 @@
         <div id="browserModeSettings">
           <div class="field">
             <label for="engineUrlInput">crustfuscate.lua URL</label>
-            <input type="text" id="engineUrlInput" value="../../src/crustfuscate.lua" />
+            <input type="text" id="engineUrlInput" value="./crustfuscate.lua" />
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
             <button class="btn btn-sm" id="fetchRepoRelBtn">Reload</button>
@@ -803,22 +803,43 @@ print("Total:", total)`;
         apiUrl: "http://localhost:8080/api/obfuscate"
       };
 
-      // ----- Worker client -----
+      // ---------- Worker client ----------
       const worker = new Worker("engine-worker.js");
       let nextReqId = 1;
       const pending = new Map();
 
       worker.addEventListener("message", (ev) => {
         const { id, kind, ...rest } = ev.data;
+
+        if (kind === "boot") {
+          // Worker module loaded successfully; ready for commands
+          return;
+        }
+        if (kind === "fatal") {
+          setStatus("error", "Engine fatal");
+          showError(rest.message);
+          console.error("[engine-worker] fatal:", rest.message);
+          return;
+        }
+
         const p = pending.get(id);
         if (!p) return;
         pending.delete(id);
         if (kind === "error") p.reject(new Error(rest.message));
         else p.resolve(rest);
       });
+
       worker.addEventListener("error", (ev) => {
-        showError("Engine worker crashed: " + (ev.message || "unknown error"));
+        ev.preventDefault();
         setStatus("error", "Engine crashed");
+        showError(
+          "Engine worker crashed before it could report a message.\n" +
+          (ev.message ? "Reason: " + ev.message + "\n" : "") +
+          (ev.filename ? "At: " + ev.filename + ":" + ev.lineno + "\n" : "") +
+          "\nCheck that engine-worker.js exists next to index.html, " +
+          "and that you are serving over http:// (not file://)."
+        );
+        console.error("[engine-worker] error:", ev);
       });
 
       function workerCall(kind, payload) {
@@ -829,7 +850,7 @@ print("Total:", total)`;
         });
       }
 
-      // ----- UI helpers -----
+      // ---------- UI helpers ----------
       function showToast(msg) {
         el.toast.textContent = msg;
         el.toast.classList.add("show");
@@ -873,12 +894,12 @@ print("Total:", total)`;
         el.testRunBtn.disabled = !hasOut;
       }
 
-      // ----- Engine load -----
+      // ---------- Engine load ----------
       async function autoConnectEngine() {
         setStatus("", "Loading engine…");
         el.obfuscateBtn.disabled = true;
 
-        const urls = ["../../src/crustfuscate.lua", "./crustfuscate.lua"];
+        const urls = ["./crustfuscate.lua"];
         const errors = [];
         for (const url of urls) {
           try {
@@ -924,7 +945,7 @@ print("Total:", total)`;
         }
       }
 
-      // ----- Obfuscate -----
+      // ---------- Obfuscate ----------
       async function handleObfuscate() {
         const source = el.inputCode.value;
         if (!source.trim()) {
@@ -969,7 +990,7 @@ print("Total:", total)`;
         }
       }
 
-      // ----- Sandbox -----
+      // ---------- Sandbox ----------
       async function handleTestRun() {
         const code = el.outputCode.value;
         if (!code) return;
@@ -988,7 +1009,7 @@ print("Total:", total)`;
         }
       }
 
-      // ----- Wire up events -----
+      // ---------- Events ----------
       el.inputCode.addEventListener("input", updateStats);
 
       el.randomSeedBtn.addEventListener("click", () => {
@@ -1096,7 +1117,7 @@ print("Total:", total)`;
       });
 
       el.fetchRepoRelBtn.addEventListener("click", async () => {
-        const url = el.engineUrlInput.value.trim() || "../../src/crustfuscate.lua";
+        const url = el.engineUrlInput.value.trim() || "./crustfuscate.lua";
         try {
           setStatus("", "Loading…");
           const res = await fetch(url, { cache: "no-store" });
