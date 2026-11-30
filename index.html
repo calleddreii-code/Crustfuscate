@@ -11,7 +11,22 @@
   <!-- Fengari is ONLY used for the optional "Test" sandbox. Obfuscation does not need it. -->
   <script src="https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js"></script>
 
-  <!-- The obfuscation engine. Must be next to this file. -->
+  <!-- The obfuscation engine modules. Keep dependencies before their consumers. -->
+  <script src="./features/rng.js"></script>
+  <script src="./features/lexer.js"></script>
+  <script src="./features/parser.js"></script>
+  <script src="./features/ast.js"></script>
+  <script src="./features/macros.js"></script>
+  <script src="./features/junk.js"></script>
+  <script src="./features/flatten.js"></script>
+  <script src="./features/compiler.js"></script>
+  <script src="./features/registers.js"></script>
+  <script src="./features/serialization.js"></script>
+  <script src="./features/encryption.js"></script>
+  <script src="./features/vm.js"></script>
+  <script src="./features/loader.js"></script>
+  <script src="./features/minifier.js"></script>
+  <script src="./features/builder.js"></script>
   <script src="./crustfuscate.js"></script>
 
   <style>
