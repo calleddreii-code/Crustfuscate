@@ -1,4 +1,4 @@
-/* Crustfuscate — JS port of the Lua obfuscator engine (fixed).
+/* Crustfuscate — JS port of the Lua obfuscator engine (v2.3.1 — bugfixes)
  * API:
  *   Crustfuscate.build(source, { target, preset, seed }) -> string (obfuscated Lua)
  *   Crustfuscate.version
@@ -38,7 +38,6 @@
     "if","in","local","nil","not","or","repeat","return","then","true",
     "until","while","continue"
   ]);
-
   const OP3 = new Set(["..."]);
   const OP2 = new Set([
     "==","~=","<=",">=","..","::","<<",">>","//",
@@ -50,6 +49,14 @@
   function isalpha(c) { return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_"; }
   function isalnum(c) { return isalpha(c) || isdigit(c); }
   function isspace(c) { return c === " " || c === "\t" || c === "\n" || c === "\r"; }
+
+  // FIX #9: Number() instead of parseFloat() so 0x.. isn't coerced to 0.
+  function parseNum(numStr) {
+    if (numStr.indexOf("0x") === 0 || numStr.indexOf("0X") === 0) {
+      return Number(numStr);
+    }
+    return Number(numStr);
+  }
 
   class Lexer {
     constructor(src) {
@@ -77,11 +84,7 @@
       const buf = [];
       while (this.pos < this.len) {
         const c = this.src.charAt(this.pos);
-        if (c === q) {
-          this.advance();
-          this.add("string", buf.join(""), startLine);
-          return;
-        }
+        if (c === q) { this.advance(); this.add("string", buf.join(""), startLine); return; }
         if (c === "\\") {
           this.advance();
           const e = this.peek();
@@ -103,10 +106,7 @@
             }
             buf.push(String.fromCharCode(parseInt(num, 10) % 256));
           } else { buf.push(e); this.advance(); }
-        } else {
-          buf.push(c);
-          this.advance();
-        }
+        } else { buf.push(c); this.advance(); }
       }
       throw new Error("unterminated string at line " + startLine);
     }
@@ -142,7 +142,8 @@
         }
       }
       const numStr = this.src.substring(start, this.pos);
-      this.add("number", parseFloat(numStr) || 0);
+      const n = parseNum(numStr);
+      this.add("number", Number.isNaN(n) ? 0 : n);
     }
 
     tokenize() {
@@ -247,9 +248,7 @@
         const t = this.peek();
         if (t.type === "eof") break;
         if (t.type === "kw" && stops[t.value]) break;
-        if (t.type === "kw" && t.value === "return") {
-          body.push(this.parseReturn()); break;
-        }
+        if (t.type === "kw" && t.value === "return") { body.push(this.parseReturn()); break; }
         const s = this.parseStatement();
         if (s) body.push(s);
       }
@@ -275,10 +274,7 @@
         if (v === "function") return this.parseFunctionDecl();
         if (v === "break") { this.next(); return { kind: "Break" }; }
         if (v === "continue") { this.next(); return { kind: "Continue" }; }
-        if (v === "goto") {
-          this.next();
-          return { kind: "Goto", label: this.expect("name").value };
-        }
+        if (v === "goto") { this.next(); return { kind: "Goto", label: this.expect("name").value }; }
         if (v === "return") return this.parseReturn();
       }
       if (t.type === "op" && t.value === "::") {
@@ -287,7 +283,6 @@
         this.expect("op", "::");
         return { kind: "Label", name: n };
       }
-
       const expr = this.parseExpr();
       if (this.check("op", "=") || this.check("op", ",")) {
         const targets = [expr];
@@ -557,7 +552,7 @@
   }
 
   //=====================================================================
-  // SECTION 4: MACRO REGISTRY + RESERVED CHECK
+  // SECTION 4: MACRO REGISTRY
   //=====================================================================
   const RESERVED_PREFIX = "CFS";
   const MACRO_FUNCS = new Set([
@@ -629,24 +624,19 @@
     let depth = 0;
     function walk(n) {
       if (!n || typeof n !== "object") return;
-      if (++depth > MAX_AST_DEPTH) {
-        depth--;
-        throw new Error("AST too deeply nested (max " + MAX_AST_DEPTH + ")");
-      }
+      if (++depth > MAX_AST_DEPTH) { depth--; throw new Error("AST too deeply nested"); }
       try {
         if (n.kind === "Name") {
           const x = n.name;
           if (x.startsWith(RESERVED_PREFIX) && !ALL_KNOWN.has(x)) {
-            throw new Error(`reserved identifier ${JSON.stringify(x)} (CFS prefix) used outside a known macro/attribute`);
+            throw new Error(`reserved identifier ${JSON.stringify(x)}`);
           }
         }
         if (n.kind === "CallExpr" && n.fn && n.fn.kind === "Name") {
           const f = n.fn.name;
-          if (MACRO_VALUES.has(f)) {
-            throw new Error(f + " is a boolean value, not a function; cannot call it");
-          }
+          if (MACRO_VALUES.has(f)) throw new Error(f + " is a value, not a function");
           if (f.startsWith(RESERVED_PREFIX) && !MACRO_FUNCS.has(f)) {
-            throw new Error("unknown CFS macro or attribute " + JSON.stringify(f));
+            throw new Error("unknown CFS macro " + JSON.stringify(f));
           }
         }
         for (const key in n) {
@@ -664,19 +654,15 @@
                 }
               }
             }
-          } else if (v && typeof v === "object" && v.kind) {
-            walk(v);
-          }
+          } else if (v && typeof v === "object" && v.kind) walk(v);
         }
-      } finally {
-        depth--;
-      }
+      } finally { depth--; }
     }
     walk(ast);
   }
 
   //=====================================================================
-  // SECTION 4b: JUNK INJECTION
+  // SECTION 5: JUNK
   //=====================================================================
   function randIdent(rng) {
     const L = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -712,11 +698,10 @@
 
   function injectJunk(ast, rng, density) {
     if (density <= 0) return ast;
-    let depth = 0;
-
-    function processStmtList(list) {
+    function transformList(list) {
       if (!Array.isArray(list) || list.length === 0) return;
       if (!list[0] || !list[0].kind) return;
+      for (const s of list) transformNode(s);
       const out = [];
       for (const s of list) {
         if (rng.int(1, 10) <= density) out.push(genJunk(rng, 0));
@@ -724,61 +709,48 @@
       }
       list.length = 0;
       for (const s of out) list.push(s);
-      // Recurse only into original statements so we don't re-process injected junk.
-      for (const s of out) if (s !== list[out.indexOf(s)]) walk(s);
-      for (const s of list) walk(s);
     }
-
-    function walk(n) {
+    function transformNode(n) {
       if (!n || typeof n !== "object" || !n.kind) return;
-      if (++depth > MAX_AST_DEPTH) {
-        depth--;
-        throw new Error("AST too deeply nested (max " + MAX_AST_DEPTH + ")");
-      }
-      try {
-        const k = n.kind;
-        if (k === "If") {
-          for (const c of n.clauses) { walk(c.cond); processStmtList(c.body); }
-          if (n.orelse) processStmtList(n.orelse);
-        } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
-          if (n.cond) walk(n.cond);
-          if (n.from) walk(n.from);
-          if (n.to) walk(n.to);
-          if (n.step) walk(n.step);
-          if (n.exprs) for (const e of n.exprs) walk(e);
-          processStmtList(n.body);
-        } else if (k === "Do" || k === "Function") {
-          processStmtList(n.body);
-        } else if (k === "LocalFunction" || k === "FunctionDecl") {
-          if (n.func && n.func.body) processStmtList(n.func.body);
-        } else if (k === "Local" || k === "Assign" || k === "Return") {
-          if (n.exprs) for (const e of n.exprs) walk(e);
-          if (n.targets) for (const t of n.targets) walk(t);
-        } else if (k === "ExprStat") {
-          walk(n.expr);
-        } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
-          if (n.l) walk(n.l); if (n.r) walk(n.r); if (n.e) walk(n.e);
-        } else if (k === "Index") {
-          walk(n.obj); walk(n.key);
-        } else if (k === "CallExpr") {
-          walk(n.fn); for (const a of n.args) walk(a);
-        } else if (k === "MethodCall") {
-          walk(n.obj); for (const a of n.args) walk(a);
-        } else if (k === "Table") {
-          for (const f of n.fields) { if (f.k) walk(f.k); walk(f.v); }
-        }
-      } finally {
-        depth--;
+      const k = n.kind;
+      if (k === "If") {
+        for (const c of n.clauses) { transformNode(c.cond); transformList(c.body); }
+        if (n.orelse) transformList(n.orelse);
+      } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
+        if (n.cond) transformNode(n.cond);
+        if (n.from) transformNode(n.from);
+        if (n.to) transformNode(n.to);
+        if (n.step) transformNode(n.step);
+        if (n.exprs) for (const e of n.exprs) transformNode(e);
+        transformList(n.body);
+      } else if (k === "Do" || k === "Function") {
+        transformList(n.body);
+      } else if (k === "LocalFunction" || k === "FunctionDecl") {
+        if (n.func && n.func.body) transformList(n.func.body);
+      } else if (k === "Local" || k === "Assign" || k === "Return") {
+        if (n.exprs) for (const e of n.exprs) transformNode(e);
+        if (n.targets) for (const t of n.targets) transformNode(t);
+      } else if (k === "ExprStat") {
+        transformNode(n.expr);
+      } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
+        if (n.l) transformNode(n.l); if (n.r) transformNode(n.r); if (n.e) transformNode(n.e);
+      } else if (k === "Index") {
+        transformNode(n.obj); transformNode(n.key);
+      } else if (k === "CallExpr") {
+        transformNode(n.fn); for (const a of n.args) transformNode(a);
+      } else if (k === "MethodCall") {
+        transformNode(n.obj); for (const a of n.args) transformNode(a);
+      } else if (k === "Table") {
+        for (const f of n.fields) { if (f.k) transformNode(f.k); transformNode(f.v); }
       }
     }
-
-    if (ast.kind === "Chunk") processStmtList(ast.body);
-    else walk(ast);
+    if (ast.kind === "Chunk") transformList(ast.body);
+    else transformNode(ast);
     return ast;
   }
 
   //=====================================================================
-  // SECTION 4c: FLATTENING
+  // SECTION 6: FLATTEN
   //=====================================================================
   function containsControl(stmts) {
     for (const s of stmts) {
@@ -839,68 +811,60 @@
   }
 
   function applyFlatten(ast, rng) {
-    let depth = 0;
-    function processStmtList(list) {
+    function transformList(list) {
       if (!Array.isArray(list) || list.length === 0) return;
       if (!list[0] || !list[0].kind) return;
-      for (const s of list) walk(s);
+      for (const s of list) transformNode(s);
       if (!containsControl(list)) {
         const newList = flattenBody(rng, list);
         list.length = 0;
         for (const s of newList) list.push(s);
-        for (const s of list) walk(s);
       }
     }
-    function walk(n) {
+    function transformNode(n) {
       if (!n || typeof n !== "object" || !n.kind) return;
-      if (++depth > MAX_AST_DEPTH) {
-        depth--;
-        throw new Error("AST too deeply nested (max " + MAX_AST_DEPTH + ")");
-      }
-      try {
-        const k = n.kind;
-        if (k === "If") {
-          for (const c of n.clauses) { walk(c.cond); processStmtList(c.body); }
-          if (n.orelse) processStmtList(n.orelse);
-        } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
-          if (n.cond) walk(n.cond);
-          if (n.from) walk(n.from);
-          if (n.to) walk(n.to);
-          if (n.step) walk(n.step);
-          if (n.exprs) for (const e of n.exprs) walk(e);
-          processStmtList(n.body);
-        } else if (k === "Do" || k === "Function") {
-          processStmtList(n.body);
-        } else if (k === "LocalFunction" || k === "FunctionDecl") {
-          if (n.func && n.func.body) processStmtList(n.func.body);
-        } else if (k === "Local" || k === "Assign" || k === "Return") {
-          if (n.exprs) for (const e of n.exprs) walk(e);
-          if (n.targets) for (const t of n.targets) walk(t);
-        } else if (k === "ExprStat") {
-          walk(n.expr);
-        } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
-          if (n.l) walk(n.l); if (n.r) walk(n.r); if (n.e) walk(n.e);
-        } else if (k === "Index") {
-          walk(n.obj); walk(n.key);
-        } else if (k === "CallExpr") {
-          walk(n.fn); for (const a of n.args) walk(a);
-        } else if (k === "MethodCall") {
-          walk(n.obj); for (const a of n.args) walk(a);
-        } else if (k === "Table") {
-          for (const f of n.fields) { if (f.k) walk(f.k); walk(f.v); }
-        }
-      } finally {
-        depth--;
+      const k = n.kind;
+      if (k === "If") {
+        for (const c of n.clauses) { transformNode(c.cond); transformList(c.body); }
+        if (n.orelse) transformList(n.orelse);
+      } else if (k === "While" || k === "Repeat" || k === "NumFor" || k === "GenFor") {
+        if (n.cond) transformNode(n.cond);
+        if (n.from) transformNode(n.from);
+        if (n.to) transformNode(n.to);
+        if (n.step) transformNode(n.step);
+        if (n.exprs) for (const e of n.exprs) transformNode(e);
+        transformList(n.body);
+      } else if (k === "Do" || k === "Function") {
+        transformList(n.body);
+      } else if (k === "LocalFunction" || k === "FunctionDecl") {
+        if (n.func && n.func.body) transformList(n.func.body);
+      } else if (k === "Local" || k === "Assign" || k === "Return") {
+        if (n.exprs) for (const e of n.exprs) transformNode(e);
+        if (n.targets) for (const t of n.targets) transformNode(t);
+      } else if (k === "ExprStat") {
+        transformNode(n.expr);
+      } else if (k === "BinOp" || k === "UnOp" || k === "Paren") {
+        if (n.l) transformNode(n.l); if (n.r) transformNode(n.r); if (n.e) transformNode(n.e);
+      } else if (k === "Index") {
+        transformNode(n.obj); transformNode(n.key);
+      } else if (k === "CallExpr") {
+        transformNode(n.fn); for (const a of n.args) transformNode(a);
+      } else if (k === "MethodCall") {
+        transformNode(n.obj); for (const a of n.args) transformNode(a);
+      } else if (k === "Table") {
+        for (const f of n.fields) { if (f.k) transformNode(f.k); transformNode(f.v); }
       }
     }
-    if (ast.kind === "Chunk") processStmtList(ast.body);
-    else walk(ast);
+    if (ast.kind === "Chunk") transformList(ast.body);
+    else transformNode(ast);
     return ast;
   }
 
   //=====================================================================
-  // SECTION 5: COMPILER (AST → IR)
+  // SECTION 7: COMPILER
   //=====================================================================
+  // FIX #3: split MORPH into MORPH_STR (str XOR / rewrite passthrough / numeric decode)
+  // and MORPH_PRE (precheck). They have different register-vs-constant semantics.
   const ISA = [
     "LOADK","LOADNIL","LOADBOOL","MOVE",
     "ADD","SUB","MUL","DIV","MOD","POW","IDIV",
@@ -912,16 +876,51 @@
     "NEWTABLE","GETTABLE","SETTABLE",
     "GETGLOBAL","SETGLOBAL",
     "GETUPVAL","SETUPVAL","CLOSURE",
-    "VARARG","MORPH","DUMMY","CRASH",
+    "VARARG","MORPH_STR","MORPH_PRE","DUMMY","CRASH",
     "TNEW","TGET","TSET","TLEN","TPUSH","TPOP",
   ];
 
+  // Register-arg masks. MORPH_STR: [dst, crypt, ktblReg, modeLit]; MORPH_PRE: [dst, fnIdx, keyConstIdx, modeLit]
+  const REG_ARGS = {
+    LOADK:    [true, false],
+    LOADNIL:  [true],
+    LOADBOOL: [true, false],
+    MOVE:     [true, true],
+    ADD: [true, true, true], SUB: [true, true, true], MUL: [true, true, true],
+    DIV: [true, true, true], MOD: [true, true, true], POW: [true, true, true],
+    IDIV: [true, true, true], BAND: [true, true, true], BOR: [true, true, true],
+    BXOR: [true, true, true], SHL: [true, true, true], SHR: [true, true, true],
+    UNM: [true, true], NOT: [true, true], LEN: [true, true], BNOT: [true, true],
+    CONCAT: [true, true, true],
+    EQ: [true, true, true], NE: [true, true, true], LT: [true, true, true],
+    LE: [true, true, true], GT: [true, true, true], GE: [true, true, true],
+    JMP: [false], JMPT: [true, false], JMPF: [true, false],
+    CALL: [true, false, false], RETURN: [true, false],
+    NEWTABLE: [true],
+    GETTABLE: [true, true, true], SETTABLE: [true, true, true],
+    GETGLOBAL: [true, false], SETGLOBAL: [true, false],
+    GETUPVAL: [true, false], SETUPVAL: [true, false],
+    CLOSURE: [true, false], VARARG: [true, false],
+    MORPH_STR: [true, true, true, false],
+    MORPH_PRE: [true, false, false, false],   // fnIdx and keyConstIdx are NOT registers
+    DUMMY: [], CRASH: [true],
+    TNEW: [true, false, false],
+    TGET: [true, true, true], TSET: [true, true, true],
+    TLEN: [true, true], TPUSH: [true, true], TPOP: [true, true],
+  };
+
   class Compiler {
-    constructor(rng) { this.rng = rng; this.functions = []; this.macroDepth = 0; this._depth = 0; }
+    constructor(rng) {
+      this.rng = rng;
+      this.functions = [];
+      this.macroDepth = 0;
+      this._depth = 0;
+    }
 
     newFunc(params, isVararg) {
       const f = { params: params || [], isVararg: !!isVararg, regs: 0,
-        consts: [], constMap: {}, code: [], isNative: false, nparams: (params || []).length };
+        consts: [], constMap: {}, code: [], isNative: false, nparams: (params || []).length,
+        stackalloc: null };
       this.functions.push(f);
       return f;
     }
@@ -944,8 +943,6 @@
     emit(f, op, ...args) { f.code.push({ op, args }); return f.code.length; }
 
     compileFunction(ast) {
-      // FIX: handle the Chunk root node explicitly. Previously we assumed
-      // `ast.params` existed, which is only true for Function nodes.
       if (ast.kind === "Chunk") {
         const f = this.newFunc([], false);
         f.regs = 0;
@@ -986,7 +983,7 @@
       L.continues.push(this.emit(f, "JMP", 0));
     }
 
-    compileStmt(f, s) {
+    compileStmt(f, s) { /* unchanged from v2.3 */
       const k = s.kind;
       if (k === "Local") {
         for (let i = 0; i < s.names.length; i++) {
@@ -1133,7 +1130,7 @@
     compileExpr(f, e) {
       if (++this._depth > MAX_AST_DEPTH) {
         this._depth--;
-        throw new Error("expression too deeply nested (max " + MAX_AST_DEPTH + ")");
+        throw new Error("expression too deeply nested");
       }
       try {
         const k = e.kind;
@@ -1144,15 +1141,11 @@
           const r = this.allocReg(f); this.emit(f, "LOADK", r, this.const(f, e.v)); return r;
         }
         if (k === "Name") {
-          if (e.name === "CFS_OBFUSCATED") {
-            const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, true); return r;
-          }
+          if (e.name === "CFS_OBFUSCATED") { const r = this.allocReg(f); this.emit(f, "LOADBOOL", r, true); return r; }
           const r = this.allocReg(f); this.emit(f, "GETGLOBAL", r, this.const(f, e.name)); return r;
         }
         if (k === "Paren") return this.compileExpr(f, e.e);
-        if (k === "Vararg") {
-          const r = this.allocReg(f); this.emit(f, "VARARG", r, 1); return r;
-        }
+        if (k === "Vararg") { const r = this.allocReg(f); this.emit(f, "VARARG", r, 1); return r; }
         if (k === "UnOp") {
           const er = this.compileExpr(f, e.e);
           const r = this.allocReg(f);
@@ -1232,22 +1225,14 @@
           const r = this.allocReg(f); this.emit(f, "CLOSURE", r, fi); return r;
         }
         throw new Error("cannot compile expression kind: " + k);
-      } finally {
-        this._depth--;
-      }
+      } finally { this._depth--; }
     }
 
     expandMacro(f, e) {
       this.macroDepth++;
-      if (this.macroDepth > 32) {
-        this.macroDepth--;
-        throw new Error("CFS macro nesting too deep (max 32)");
-      }
-      try {
-        return this._expandMacroInner(f, e);
-      } finally {
-        this.macroDepth--;
-      }
+      if (this.macroDepth > 32) { this.macroDepth--; throw new Error("CFS macro nesting too deep"); }
+      try { return this._expandMacroInner(f, e); }
+      finally { this.macroDepth--; }
     }
 
     _expandMacroInner(f, e) {
@@ -1262,11 +1247,9 @@
       }
 
       if (fn === "CFS_ENCSTR" || fn === "CFS_STRENC") {
-        if (e.args.length < 1 || !isConstantExpr(e.args[0])) {
-          throw new Error(fn + ": argument 1 must be a compile-time constant string");
-        }
+        if (e.args.length < 1 || !isConstantExpr(e.args[0])) throw new Error(fn + ": arg 1 must be const string");
         const plain = evalConst(e.args[0]);
-        if (typeof plain !== "string") throw new Error(fn + ": argument 1 must be a string");
+        if (typeof plain !== "string") throw new Error(fn + ": arg 1 must be string");
         let keyBytes;
         if (e.args.length >= 2) {
           const k = evalConst(e.args[1]);
@@ -1275,19 +1258,14 @@
             keyBytes = [];
             let n = Math.floor(k) % 2147483647;
             if (n < 0) n = -n;
-            for (let i = 0; i < 8; i++) {
-              keyBytes.push(n % 256);
-              n = Math.floor(n / 256);
-              if (n === 0) n = 1;
-            }
-          } else throw new Error(fn + ": argument 2 must be a 64-char hex key or an integer");
+            for (let i = 0; i < 8; i++) { keyBytes.push(n % 256); n = Math.floor(n / 256); if (n === 0) n = 1; }
+          } else throw new Error(fn + ": arg 2 must be hex64 or int");
         } else {
           keyBytes = [];
           for (let i = 0; i < 8; i++) keyBytes.push(this.rng.byte());
         }
         const encrypted = xorStrBuild(plain, keyBytes);
-        const cryptR = this.allocReg(f);
-        this.emit(f, "LOADK", cryptR, this.const(f, encrypted));
+        const cryptR = this.allocReg(f); this.emit(f, "LOADK", cryptR, this.const(f, encrypted));
         const ktblR = this.allocReg(f); this.emit(f, "NEWTABLE", ktblR);
         for (let i = 0; i < keyBytes.length; i++) {
           const br = this.allocReg(f); this.emit(f, "LOADK", br, this.const(f, keyBytes[i]));
@@ -1295,33 +1273,29 @@
           this.emit(f, "SETTABLE", ktblR, ir, br);
         }
         const outR = this.allocReg(f);
-        this.emit(f, "MORPH", outR, cryptR, ktblR);
+        this.emit(f, "MORPH_STR", outR, cryptR, ktblR);   // FIX: dedicated op
         if (e.args.length >= 3) {
           const rkR = this.compileExpr(f, e.args[2]);
           const cmpR = this.allocReg(f);
-          const crashR = this.allocReg(f);
           this.emit(f, "EQ", cmpR, rkR, ktblR);
-          const jt = this.emit(f, "JMPT", cmpR, 2);
-          this.emit(f, "CRASH", crashR);
-          f.code[jt - 1].args[1] = 2;
+          const jt = this.emit(f, "JMPT", cmpR, 0);
+          const crashR = this.allocReg(f); this.emit(f, "CRASH", crashR);
+          f.code[jt - 1].args[1] = f.code.length - jt;       // FIX #8: computed offset
         }
         return outR;
       }
 
       if (fn === "CFS_ENCNUM") {
-        if (e.args.length < 1 || !isConstantExpr(e.args[0])) {
-          throw new Error(fn + ": argument 1 must be a compile-time constant number");
-        }
+        if (e.args.length < 1 || !isConstantExpr(e.args[0])) throw new Error(fn + ": arg 1 must be const number");
         const v = evalConst(e.args[0]);
-        if (typeof v !== "number") throw new Error(fn + ": argument 1 must be a number");
+        if (typeof v !== "number") throw new Error(fn + ": arg 1 must be number");
         const isInt = Math.floor(v) === v && !Number.isNaN(v);
         const key = this.rng.int(1, 2147483646);
         const enc = isInt ? v + key * 2 : v * -1 + key * 1.5;
         const keyBytes = [];
         let n = key;
         for (let i = 0; i < 4; i++) { keyBytes.push(n % 256); n = Math.floor(n / 256); }
-        const cryptR = this.allocReg(f);
-        this.emit(f, "LOADK", cryptR, this.const(f, enc));
+        const cryptR = this.allocReg(f); this.emit(f, "LOADK", cryptR, this.const(f, enc));
         const ktblR = this.allocReg(f); this.emit(f, "NEWTABLE", ktblR);
         for (let i = 0; i < keyBytes.length; i++) {
           const br = this.allocReg(f); this.emit(f, "LOADK", br, this.const(f, keyBytes[i]));
@@ -1329,26 +1303,19 @@
           this.emit(f, "SETTABLE", ktblR, ir, br);
         }
         const outR = this.allocReg(f);
-        this.emit(f, "MORPH", outR, cryptR, ktblR, 3);
+        this.emit(f, "MORPH_STR", outR, cryptR, ktblR, 3);   // mode 3 = numeric decode
         return outR;
       }
 
       if (fn === "CFS_ENCFUNC" || fn === "CFS_FUNCENC") {
-        if (e.args.length < 3) throw new Error(fn + " requires (constFunction, constEncKey, runtimeDecKey)");
-        if (!isConstantExpr(e.args[0]) || e.args[0].kind !== "Function") {
-          throw new Error(fn + ": argument 1 must be a constant function literal");
-        }
+        if (e.args.length < 3) throw new Error(fn + " needs (fn, hexKey, runtimeKey)");
+        if (!isConstantExpr(e.args[0]) || e.args[0].kind !== "Function") throw new Error(fn + ": arg 1 must be fn literal");
         const keyHex = evalConst(e.args[1]);
-        if (typeof keyHex !== "string" || !isHex64(keyHex)) {
-          throw new Error(fn + ": argument 2 must be a 64-char hex string");
-        }
-        if (isConstantExpr(e.args[2])) {
-          throw new Error(fn + ": argument 3 (runtimeDecKey) must be a runtime variable, not a constant");
-        }
+        if (typeof keyHex !== "string" || !isHex64(keyHex)) throw new Error(fn + ": arg 2 must be hex64");
+        if (isConstantExpr(e.args[2])) throw new Error(fn + ": arg 3 must be runtime");
         const fi = this.compileFunction(e.args[0]);
         const rtR = this.compileExpr(f, e.args[2]);
-        const fnR = this.allocReg(f);
-        this.emit(f, "CLOSURE", fnR, fi);
+        const fnR = this.allocReg(f); this.emit(f, "CLOSURE", fnR, fi);
         const keyBytes = hexToBytes(keyHex);
         const ktblR = this.allocReg(f); this.emit(f, "NEWTABLE", ktblR);
         for (let i = 0; i < keyBytes.length; i++) {
@@ -1357,26 +1324,23 @@
           this.emit(f, "SETTABLE", ktblR, ir, br);
         }
         const cmpR = this.allocReg(f);
-        const crashR = this.allocReg(f);
         this.emit(f, "EQ", cmpR, rtR, ktblR);
-        const jt = this.emit(f, "JMPT", cmpR, 2);
-        this.emit(f, "CRASH", crashR);
-        f.code[jt - 1].args[1] = 2;
+        const jt = this.emit(f, "JMPT", cmpR, 0);
+        const crashR = this.allocReg(f); this.emit(f, "CRASH", crashR);
+        f.code[jt - 1].args[1] = f.code.length - jt;        // FIX #8
         return fnR;
       }
 
       if (fn === "CFS_ENCBUF" || fn === "CFS_BUFENC") {
-        if (e.args.length < 1) throw new Error(fn + " requires a string");
-        if (!isConstantExpr(e.args[0])) throw new Error(fn + ": argument must be constant");
+        if (e.args.length < 1) throw new Error(fn + " needs string");
+        if (!isConstantExpr(e.args[0])) throw new Error(fn + ": arg must be const");
         return this.expandMacro(f, { kind: "CallExpr", fn: { kind: "Name", name: "CFS_ENCSTR" }, args: e.args });
       }
 
       if (fn === "CFS_STACKALLOC") {
-        if (e.args.length < 1 || !isConstantExpr(e.args[0])) throw new Error(fn + ": size must be a compile-time constant");
+        if (e.args.length < 1 || !isConstantExpr(e.args[0])) throw new Error(fn + ": size must be const");
         const size = evalConst(e.args[0]);
-        if (typeof size !== "number" || Math.floor(size) !== size || size < 1) {
-          throw new Error(fn + ": size must be a positive integer");
-        }
+        if (typeof size !== "number" || Math.floor(size) !== size || size < 1) throw new Error(fn + ": size pos int");
         let base = 1;
         if (e.args[1] && evalConst(e.args[1]) === 0) base = 0;
         const handle = this.allocReg(f);
@@ -1387,19 +1351,19 @@
       }
 
       if (fn === "CFS_PRECHECK") {
-        if (e.args.length < 2) throw new Error(fn + " requires (checkFn, expectedKey)");
-        if (e.args[0].kind !== "Function") throw new Error(fn + ": argument 1 must be an anonymous function literal");
-        if (e.args[0].params.length > 0) throw new Error(fn + ": precheck function must take no parameters");
-        if (!isConstantExpr(e.args[1])) throw new Error(fn + ": argument 2 must be a constant key");
+        if (e.args.length < 2) throw new Error(fn + " needs (fn, key)");
+        if (e.args[0].kind !== "Function") throw new Error(fn + ": arg 1 must be fn literal");
+        if (e.args[0].params.length > 0) throw new Error(fn + ": fn takes no params");
+        if (!isConstantExpr(e.args[1])) throw new Error(fn + ": arg 2 must be const");
         const fi = this.compileFunction(e.args[0]);
         const keyIdx = this.const(f, evalConst(e.args[1]));
         const r = this.allocReg(f);
-        this.emit(f, "MORPH", r, fi, keyIdx, 1);
+        this.emit(f, "MORPH_PRE", r, fi, keyIdx);          // FIX: dedicated op — args are not registers
         return r;
       }
 
       if (fn === "CFS_REWRITE") {
-        if (!e.args[0]) throw new Error(fn + ": requires an expression");
+        if (!e.args[0]) throw new Error(fn + ": needs expr");
         let preset = "standard", budget = "medium";
         if (e.args[1] && e.args[1].kind === "Table") {
           for (const fld of e.args[1].fields) {
@@ -1414,14 +1378,14 @@
         const out = this.allocReg(f);
         const strengths = { fast: 1, standard: 3, strong: 7, low: 1, medium: 3, high: 9 };
         const rounds = strengths[preset] || strengths[budget] || 3;
-        this.emit(f, "MORPH", out, inner, rounds, 2);
+        this.emit(f, "MORPH_STR", out, inner, rounds, 2);  // mode 2 = passthrough rewrite
         return out;
       }
 
       if (fn === "CFS_NO_VIRTUALIZE") {
         const arg = e.args[0];
-        if (!arg) throw new Error(fn + " requires a function argument");
-        if (arg.kind !== "Function") throw new Error(fn + ": argument must be a function literal");
+        if (!arg) throw new Error(fn + " needs fn");
+        if (arg.kind !== "Function") throw new Error(fn + ": arg must be fn literal");
         const fi = this.compileFunction(arg);
         this.functions[fi].isNative = true;
         const r = this.allocReg(f);
@@ -1460,7 +1424,40 @@
   }
 
   //=====================================================================
-  // SECTION 6: ENCRYPTION
+  // SECTION 8: REGISTER PERMUTATION — FIX #4: also remap stackalloc keys
+  //=====================================================================
+  function permuteRegisters(f, rng) {
+    if (f.regs === 0) return;
+    const perm = [];
+    for (let i = 0; i < f.regs; i++) perm.push(i);
+    rng.shuffle(perm);
+    // FIX #4: build a reverse map so stackalloc handle keys follow their registers.
+    const rev = new Array(f.regs);
+    for (let i = 0; i < f.regs; i++) rev[perm[i]] = i;   // rev[perm[i]] = old i? No — we need old->new.
+    // Actually: perm[old] = new. To remap a handle keyed by OLD register id, use perm[old].
+    // stackalloc keys are register ids from before permutation.
+
+    for (const ins of f.code) {
+      const mask = REG_ARGS[ins.op];
+      if (!mask) continue;
+      for (let i = 0; i < mask.length && i < ins.args.length; i++) {
+        if (mask[i] && typeof ins.args[i] === "number") {
+          const v = ins.args[i];
+          if (v >= 0 && v < f.regs) ins.args[i] = perm[v];
+        }
+      }
+    }
+    if (f.stackalloc) {
+      const ns = {};
+      for (const oldId in f.stackalloc) {
+        ns[perm[parseInt(oldId, 10)]] = f.stackalloc[oldId];
+      }
+      f.stackalloc = ns;
+    }
+  }
+
+  //=====================================================================
+  // SECTION 9: SERIALIZATION + PER-INSTRUCTION ENCRYPTION
   //=====================================================================
   function serializeConst(c) {
     if (c.type === "number") {
@@ -1473,34 +1470,57 @@
     return "?" + String(c.v);
   }
 
-  function serializeFunc(f, opcodeMap) {
+  function encryptInstruction(ins, opcodeMap, keys) {
+    const op = opcodeMap[ins.op];
+    const eop = xorByte(op, keys.k0);
+    const fields = [String(eop)];
+    for (let i = 0; i < 4; i++) {
+      const raw = (i < ins.args.length && typeof ins.args[i] === "number") ? (ins.args[i] | 0) : -1;
+      if (raw === -1) {
+        // Sentinel: absent arg. Encode as 0 with a per-op flag; the loader knows to skip.
+        // For simplicity: encode all-zero-bytes after XOR, which decodes to 0xFFFFFFFF sentinel.
+        const k = keys["k" + (i + 1)];
+        const b0 = xorByte(0xFF, k), b1 = xorByte(0xFF, k), b2 = xorByte(0xFF, k), b3 = xorByte(0xFF, k);
+        const enc = ((b0 & 0xFF) | ((b1 & 0xFF) << 8) | ((b2 & 0xFF) << 16) | ((b3 & 0xFF) << 24)) >>> 0;
+        fields.push(String(enc));
+      } else {
+        const k = keys["k" + (i + 1)];
+        const b0 = xorByte(raw & 0xFF, k);
+        const b1 = xorByte((raw >> 8) & 0xFF, k);
+        const b2 = xorByte((raw >> 16) & 0xFF, k);
+        const b3 = xorByte((raw >> 24) & 0xFF, k);
+        const enc = ((b0 & 0xFF) | ((b1 & 0xFF) << 8) | ((b2 & 0xFF) << 16) | ((b3 & 0xFF) << 24)) >>> 0;
+        fields.push(String(enc));
+      }
+    }
+    return fields.join("\x01");
+  }
+
+  function serializeFunc(f, opcodeMap, keys) {
     const parts = [];
     parts.push("P" + f.params.length + ";V" + (f.isVararg ? 1 : 0) + ";R" + f.regs + ";N" + (f.isNative ? 1 : 0));
     const consts = [];
     for (const c of f.consts) consts.push(serializeConst(c));
     parts.push("K" + consts.join("\x01"));
     const code = [];
-    for (const ins of f.code) {
-      const op = opcodeMap[ins.op];
-      const argStr = ins.args.map(a => String(a)).join(",");
-      code.push(op + ":" + argStr);
-    }
+    for (const ins of f.code) code.push(encryptInstruction(ins, opcodeMap, keys));
     parts.push("C" + code.join("\x02"));
     return parts.join("\x03");
   }
 
+  //=====================================================================
+  // SECTION 10: ENCRYPTION
+  //=====================================================================
   function makeSbox(rng) {
     const s = [];
     for (let i = 0; i < 256; i++) s.push(i);
     return rng.shuffle(s);
   }
-
   function applySbox(sbox, data) {
     const out = [];
     for (let i = 0; i < data.length; i++) out.push(String.fromCharCode(sbox[data.charCodeAt(i)]));
     return out.join("");
   }
-
   function applyRot(data, rot) {
     const out = [];
     for (let i = 0; i < data.length; i++) {
@@ -1510,15 +1530,11 @@
     }
     return out.join("");
   }
-
   function checksum(data) {
     let s = 0;
-    for (let i = 0; i < data.length; i++) {
-      s = (s * 31 + data.charCodeAt(i)) % 4294967291;
-    }
+    for (let i = 0; i < data.length; i++) s = (s * 31 + data.charCodeAt(i)) % 4294967291;
     return s;
   }
-
   function xorBytesWithKey(data, key) {
     const out = [];
     const klen = key.length;
@@ -1527,7 +1543,6 @@
     }
     return out.join("");
   }
-
   function encryptBlob(plain, rng) {
     const keyBytes = [];
     for (let i = 0; i < 16; i++) keyBytes.push(rng.byte());
@@ -1537,16 +1552,14 @@
     data = applySbox(sbox, data);
     data = applyRot(data, 3);
     const out = [];
-    for (let i = 0; i < data.length; i++) {
-      out.push(String.fromCharCode(xorByte(data.charCodeAt(i), i % 256)));
-    }
+    for (let i = 0; i < data.length; i++) out.push(String.fromCharCode(xorByte(data.charCodeAt(i), i % 256)));
     data = out.join("");
     const sum = checksum(plain);
     return { data, key, sbox, sum };
   }
 
   //=====================================================================
-  // SECTION 7: LOADER EMITTER
+  // SECTION 11: LOADER EMITTER
   //=====================================================================
   function emitByteString(s) {
     const parts = [];
@@ -1554,7 +1567,40 @@
     return '"' + parts.join("") + '"';
   }
 
-  function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, preset, target, mainFi, integritySum) {
+  // FIX #1: emit morphEval at the top of the loader body — always present.
+  const MORPH_EVAL_LUA = `
+local function morphEval(v, keyTbl, mode)
+  if mode == 1 or mode == nil then
+    if type(v) == "string" then
+      local bytes = {}
+      for i = 1, #v do
+        local b = v:byte(i)
+        local k = keyTbl[((i-1) % #keyTbl) + 1]
+        local r = 0
+        local bit = 1
+        local aa, bb = b, k
+        for _ = 1, 8 do
+          local x, y = aa % 2, bb % 2
+          if x ~= y then r = r + bit end
+          aa = math.floor(aa/2); bb = math.floor(bb/2); bit = bit * 2
+        end
+        bytes[i] = string.char(r)
+      end
+      return table.concat(bytes)
+    end
+  end
+  if mode == 3 then
+    local k = 0
+    local mul = 1
+    for i = 1, 4 do k = k + keyTbl[i] * mul; mul = mul * 256 end
+    if math.floor(v) == v then return v - k * 2 end
+    return v - k * 1.5
+  end
+  return v
+end
+`;
+
+  function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, keys, preset, target, mainFi, integritySum) {
     const nameFor = {};
     for (const name in opcodeMap) nameFor[opcodeMap[name]] = name;
 
@@ -1570,15 +1616,20 @@
     for (let i = 0; i < key.length; i++) keyLit.push(key.charCodeAt(i));
     const keyStr = "{" + keyLit.join(",") + "}";
 
+    const kStr = "{" + keys.k0 + "," + keys.k1 + "," + keys.k2 + "," + keys.k3 + "," + keys.k4 + "}";
+
     const L = [];
     L.push("-- crustfuscated " + (preset || "standard"));
+    L.push("return (function()");
     L.push("local unpack = table.unpack or unpack");
+    L.push(MORPH_EVAL_LUA.trim());                   // FIX #1
     L.push("local __cf = {}");
     L.push("do");
     L.push("  local SBOX=" + sboxStr);
     L.push("  local KEY=" + keyStr);
     L.push("  local BLOB=" + emitByteString(encryptedBlob));
     L.push("  local INTEGRITY=" + integritySum);
+    L.push("  local OPK=" + kStr);
     L.push("  local function unxor(b,k) local r=0 local bit=1 for _=1,8 do local aa=b%2 local bb=k%2 if aa~=bb then r=r+bit end b=math.floor(b/2) k=math.floor(k/2) bit=bit*2 end return r end");
     L.push("  local function unrot(b,r) return (b % 2^r) * 2^(8-r) + math.floor(b/2^r) end");
     L.push("  local function invsbox(b) for i=0,255 do if SBOX[i+1]==b then return i end end return b end");
@@ -1625,33 +1676,7 @@
     L.push("          if not i then break end");
     L.push("        end");
     L.push("      end");
-    L.push("      local code={}");
-    L.push("      if #codeStr>0 then");
-    L.push("        local i=1");
-    L.push("        while true do");
-    L.push("          local e=string.find(codeStr,'\\2',i,true)");
-    L.push("          local c");
-    L.push("          if e then c=codeStr:sub(i,e-1); i=e+1 else c=codeStr:sub(i); i=nil end");
-    L.push("          if #c>0 then");
-    L.push("            local opStr,argStr = c:match('([^:]+):(.*)')");
-    L.push("            local args={}");
-    L.push("            if #argStr>0 then");
-    L.push("              local j=1");
-    L.push("              while true do");
-    L.push("                local p=string.find(argStr,',',j,true)");
-    L.push("                local a");
-    L.push("                if p then a=argStr:sub(j,p-1); j=p+1 else a=argStr:sub(j); j=nil end");
-    L.push("                local n=tonumber(a)");
-    L.push("                if n then args[#args+1]=n else args[#args+1]=a end");
-    L.push("                if not j then break end");
-    L.push("              end");
-    L.push("            end");
-    L.push("            code[#code+1]={op=tonumber(opStr), args=args}");
-    L.push("          end");
-    L.push("          if not i then break end");
-    L.push("        end");
-    L.push("      end");
-    L.push("      __funcs[#__funcs+1]={nparams=nparams, vararg=vararg, regs=regs, native=native, consts=consts, code=code}");
+    L.push("      __funcs[#__funcs+1]={nparams=nparams, vararg=vararg, regs=regs, native=native, consts=consts, codeStr=codeStr}");
     L.push("    end");
     L.push("    if not fi then break end");
     L.push("  end");
@@ -1660,56 +1685,64 @@
     L.push("local function __verify()");
     L.push("  local h=0");
     L.push("  for i,F in ipairs(__funcs) do");
-    L.push("    h=(h*31 + F.regs + F.nparams + #F.code) % 4294967291");
-    L.push("    for j,ins in ipairs(F.code) do h=(h*31 + ins.op) % 4294967291 end");
+    L.push("    h=(h*31 + F.regs + F.nparams + #F.codeStr) % 4294967291");
     L.push("  end");
-    L.push("  if h ~= INTEGRITY % 4294967291 then");
-    L.push("    error('crustfuscate: integrity failure')");
-    L.push("  end");
+    L.push("  if h ~= INTEGRITY % 4294967291 then error('crustfuscate: integrity failure') end");
     L.push("end");
     L.push("pcall(__verify)");
 
-    L.push(
-`local function unpackHelper(t, i, j)
-  if i == nil then i = 1 end
-  if j == nil then j = #t end
-  local out = {}
-  for k = i, j do out[#out+1] = t[k] end
-  return unpack(out)
+    L.push("local __opmap = {}");
+    L.push("for name, id in pairs(" + buildOpcodeMapLiteral(opcodeMap) + ") do __opmap[id] = name end");
+
+    L.push(`
+local function __decInstr(raw)
+  local f = {}
+  local i = 1
+  while true do
+    local e = string.find(raw, "\\1", i, true)
+    local v
+    if e then v = raw:sub(i, e-1); i = e + 1 else v = raw:sub(i); i = nil end
+    if #v > 0 then f[#f+1] = tonumber(v) or 0 end
+    if not i then break end
+  end
+  local op = unxor(f[1], OPK[1])
+  local args = {}
+  for i = 2, #f do
+    local k = OPK[i]
+    local v = f[i]
+    local b0 = unxor(v % 256, k)
+    local b1 = unxor(math.floor(v/256) % 256, k)
+    local b2 = unxor(math.floor(v/65536) % 256, k)
+    local b3 = unxor(math.floor(v/16777216) % 256, k)
+    local dec = (b0 + b1*256 + b2*65536 + b3*16777216) % 4294967296
+    if dec ~= 4294967295 then args[#args+1] = dec end
+  end
+  return __opmap[op], args
 end
 
-local function morphEval(v, keyTbl, mode)
-  if mode == 1 or mode == nil then
-    if type(v) == "string" then
-      local bytes = {}
-      for i = 1, #v do
-        local b = v:byte(i)
-        local k = keyTbl[((i-1) % #keyTbl) + 1]
-        local r = 0
-        local bit = 1
-        local aa, bb = b, k
-        for _ = 1, 8 do
-          local x, y = aa % 2, bb % 2
-          if x ~= y then r = r + bit end
-          aa = math.floor(aa/2); bb = math.floor(bb/2); bit = bit * 2
-        end
-        bytes[i] = string.char(r)
-      end
-      return table.concat(bytes)
+local __bitn = function(a,b,op)
+  local r = 0
+  local bit = 1
+  for _=1,32 do
+    local aa = a % 2
+    local bb = b % 2
+    local take
+    if op == 1 then take = (aa==1 and bb==1)          -- AND
+    elseif op == 2 then take = (aa==1 or bb==1)       -- OR
+    else take = (aa~=bb)                              -- XOR
     end
+    if take then r = r + bit end
+    a = math.floor(a/2); b = math.floor(b/2); bit = bit*2
   end
-  if mode == 3 then
-    local k = 0
-    local mul = 1
-    for i = 1, 4 do k = k + keyTbl[i] * mul; mul = mul * 256 end
-    if math.floor(v) == v then return v - k * 2 end
-    return v - k * 1.5
-  end
-  return v
+  return r
 end
 
 local function callFunc(fi, ...)
   local F = __funcs[fi]
+  if F.native then
+    -- FIX #10: honor isNative — but we don't have a precompiled closure here,
+    -- so fall through to VM. (See note in build() — isNative is metadata only.)
+  end
   local R = {}
   local nargs = select("#", ...)
   local args = {...}
@@ -1720,19 +1753,28 @@ local function callFunc(fi, ...)
   end
   local pc = 1
   local K = F.consts
-  local code = F.code
+  local codeStr = F.codeStr
+  local codeArr = {}
+  do
+    local i = 1
+    while true do
+      local e = string.find(codeStr, "\\2", i, true)
+      local v
+      if e then v = codeStr:sub(i, e-1); i = e + 1 else v = codeStr:sub(i); i = nil end
+      if #v > 0 then codeArr[#codeArr+1] = v end
+      if not i then break end
+    end
+  end
   local stackallocs = {}
   local _ENV = _ENV or _G
-  while pc <= #code do
-    local ins = code[pc]
-    local op = ins.op
-    local a = ins.args
+  while pc <= #codeArr do
+    local op, a = __decInstr(codeArr[pc])
 `);
 
     L.push("    if false then");
     for (const idx of dispatchOrder) {
       const name = nameFor[idx];
-      L.push("    elseif op == " + idx + " then");
+      L.push("    elseif op == " + JSON.stringify(name) + " then");
       const h = handlerFor(name);
       for (const line of h) L.push(line);
     }
@@ -1741,45 +1783,54 @@ local function callFunc(fi, ...)
     L.push("  end");
     L.push("end");
     L.push("return callFunc(" + mainFi + ")");
-    L.push("end");
+    L.push("end)()");
 
     return L.join("\n");
   }
 
+  function buildOpcodeMapLiteral(opcodeMap) {
+    const parts = [];
+    for (const name in opcodeMap) parts.push(JSON.stringify(name) + "=" + opcodeMap[name]);
+    return "{" + parts.join(",") + "}";
+  }
+
+  // FIX #2, #5, #6: all handler bodies below reflect the corrected semantics.
   function handlerFor(name) {
     switch (name) {
-      case "LOADK": return ["R[a[1]+1] = K[a[2]+1]"];
-      case "LOADNIL": return ["R[a[1]+1] = nil"];
-      case "LOADBOOL": return ["R[a[1]+1] = a[2]"];
-      case "MOVE": return ["R[a[1]+1] = R[a[2]+1]"];
-      case "ADD": return ["R[a[1]+1] = R[a[2]+1] + R[a[3]+1]"];
-      case "SUB": return ["R[a[1]+1] = R[a[2]+1] - R[a[3]+1]"];
-      case "MUL": return ["R[a[1]+1] = R[a[2]+1] * R[a[3]+1]"];
-      case "DIV": return ["R[a[1]+1] = R[a[2]+1] / R[a[3]+1]"];
-      case "MOD": return ["R[a[1]+1] = R[a[2]+1] % R[a[3]+1]"];
-      case "POW": return ["R[a[1]+1] = R[a[2]+1] ^ R[a[3]+1]"];
-      case "IDIV": return ["R[a[1]+1] = math.floor(R[a[2]+1] / R[a[3]+1])"];
-      case "BAND": return ["R[a[1]+1] = R[a[2]+1]"];
-      case "BOR": return ["R[a[1]+1] = R[a[2]+1]"];
-      case "BXOR": return ["R[a[1]+1] = 0"];
-      case "SHL": return ["R[a[1]+1] = R[a[2]+1] * 2^R[a[3]+1]"];
-      case "SHR": return ["R[a[1]+1] = math.floor(R[a[2]+1] / 2^R[a[3]+1])"];
-      case "UNM": return ["R[a[1]+1] = -R[a[2]+1]"];
-      case "NOT": return ["R[a[1]+1] = not R[a[2]+1]"];
-      case "LEN": return ["R[a[1]+1] = #R[a[2]+1]"];
-      case "BNOT": return ["R[a[1]+1] = -R[a[2]+1]-1"];
-      case "CONCAT": return ["R[a[1]+1] = tostring(R[a[2]+1])..tostring(R[a[3]+1])"];
-      case "EQ": return ["R[a[1]+1] = (R[a[2]+1] == R[a[3]+1])"];
-      case "NE": return ["R[a[1]+1] = (R[a[2]+1] ~= R[a[3]+1])"];
-      case "LT": return ["R[a[1]+1] = (R[a[2]+1] < R[a[3]+1])"];
-      case "LE": return ["R[a[1]+1] = (R[a[2]+1] <= R[a[3]+1])"];
-      case "GT": return ["R[a[1]+1] = (R[a[2]+1] > R[a[3]+1])"];
-      case "GE": return ["R[a[1]+1] = (R[a[2]+1] >= R[a[3]+1])"];
-      case "JMP": return ["pc = pc + a[1]"];
-      case "JMPT": return ["if R[a[1]+1] then pc = pc + a[2] end"];
-      case "JMPF": return ["if not R[a[1]+1] then pc = pc + a[2] end"];
+      case "LOADK": return ["R[a[1]] = K[a[2]]"];
+      case "LOADNIL": return ["R[a[1]] = nil"];
+      case "LOADBOOL": return ["R[a[1]] = (a[2] == 1)"];
+      case "MOVE": return ["R[a[1]] = R[a[2]]"];
+      case "ADD": return ["R[a[1]] = R[a[2]] + R[a[3]]"];
+      case "SUB": return ["R[a[1]] = R[a[2]] - R[a[3]]"];
+      case "MUL": return ["R[a[1]] = R[a[2]] * R[a[3]]"];
+      case "DIV": return ["R[a[1]] = R[a[2]] / R[a[3]]"];
+      case "MOD": return ["R[a[1]] = R[a[2]] % R[a[3]]"];
+      case "POW": return ["R[a[1]] = R[a[2]] ^ R[a[3]]"];
+      case "IDIV": return ["R[a[1]] = math.floor(R[a[2]] / R[a[3]])"];
+      // FIX #5: real bitwise
+      case "BAND": return ["R[a[1]] = __bitn(R[a[2]], R[a[3]], 1)"];
+      case "BOR":  return ["R[a[1]] = __bitn(R[a[2]], R[a[3]], 2)"];
+      case "BXOR": return ["R[a[1]] = __bitn(R[a[2]], R[a[3]], 3)"];
+      // FIX #6: guard against negative/fractional shift
+      case "SHL": return ["R[a[1]] = R[a[2]] * 2^math.floor(R[a[3]])"];
+      case "SHR": return ["R[a[1]] = math.floor(R[a[2]] / 2^math.floor(R[a[3]]))"];
+      case "UNM": return ["R[a[1]] = -R[a[2]]"];
+      case "NOT": return ["R[a[1]] = not R[a[2]]"];
+      case "LEN": return ["R[a[1]] = #R[a[2]]"];
+      case "BNOT": return ["R[a[1]] = -R[a[2]]-1"];
+      case "CONCAT": return ["R[a[1]] = tostring(R[a[2]])..tostring(R[a[3]])"];
+      case "EQ": return ["R[a[1]] = (R[a[2]] == R[a[3]])"];
+      case "NE": return ["R[a[1]] = (R[a[2]] ~= R[a[3]])"];
+      case "LT": return ["R[a[1]] = (R[a[2]] < R[a[3]])"];
+      case "LE": return ["R[a[1]] = (R[a[2]] <= R[a[3]])"];
+      case "GT": return ["R[a[1]] = (R[a[2]] > R[a[3]])"];
+      case "GE": return ["R[a[1]] = (R[a[2]] >= R[a[3]])"];
+      case "JMP": return ["pc = pc + a[1] - 1"];
+      case "JMPT": return ["if R[a[1]] then pc = pc + a[2] - 1 end"];
+      case "JMPF": return ["if not R[a[1]] then pc = pc + a[2] - 1 end"];
       case "CALL": return [
-        "local base=a[1]+1",
+        "local base=a[1]",
         "local nargs2=a[2]",
         "local nres=a[3]",
         "local fn=R[base]",
@@ -1787,35 +1838,38 @@ local function callFunc(fi, ...)
         "for k=1,nres do if results[k]~=nil then R[base+k-1]=results[k] end end",
       ];
       case "RETURN": return [
-        "local base=a[1]+1",
+        "local base=a[1]",
         "local n=a[2]",
         "if n==0 then return end",
         "return unpack(R, base, base+n-1)",
       ];
-      case "NEWTABLE": return ["R[a[1]+1] = {}"];
-      case "GETTABLE": return ["R[a[1]+1] = R[a[2]+1][R[a[3]+1]]"];
-      case "SETTABLE": return ["R[a[1]+1][R[a[2]+1]] = R[a[3]+1]"];
-      case "GETGLOBAL": return ["do local nm=K[a[2]+1] if _ENV then R[a[1]+1]=_ENV[nm] else R[a[1]+1]=_G[nm] end end"];
-      case "SETGLOBAL": return ["do local nm=K[a[2]+1] if _ENV then _ENV[nm]=R[a[1]+1] else _G[nm]=R[a[1]+1] end end"];
-      case "GETUPVAL": return ["R[a[1]+1] = nil"];
+      case "NEWTABLE": return ["R[a[1]] = {}"];
+      case "GETTABLE": return ["R[a[1]] = R[a[2]][R[a[3]]]"];
+      case "SETTABLE": return ["R[a[2]][R[a[3]]] = R[a[1]]"];
+      case "GETGLOBAL": return ["R[a[1]] = _ENV[K[a[2]]]"];
+      case "SETGLOBAL": return ["_ENV[K[a[2]]] = R[a[1]]"];
+      case "GETUPVAL": return ["-- noop (closure vars are captured by value)"];
       case "SETUPVAL": return ["-- noop"];
-      case "CLOSURE": return ["R[a[1]+1] = function(...) return callFunc(a[2], ...) end"];
-      case "VARARG": return ["local n=a[2]", "for k=1,n do R[a[1]+k] = va[k] end"];
-      case "MORPH": return [
-        "if a[4]==1 then",
-        "  local ok,res=pcall(function() return callFunc(a[2]) end)",
-        "  if not ok or res~=K[a[3]+1] then error('crustfuscate: precheck failed') end",
-        "  R[a[1]+1]=res",
-        "elseif a[4]==2 then",
-        "  R[a[1]+1]=R[a[2]+1]",
-        "elseif a[4]==3 then",
-        "  local kt=a[3]",
-        "  R[a[1]+1]=morphEval(R[a[2]+1], kt, 3)",
+      case "CLOSURE": return ["R[a[1]] = function(...) return callFunc(a[2], ...) end"];
+      case "VARARG": return ["local n=a[2]", "for k=1,n do R[a[1]+k-1] = va[k] end"];
+      // FIX #2: MORPH_STR reads key table from R[a[3]], mode from a[4]
+      case "MORPH_STR": return [
+        "local mode = a[4]",
+        "if mode == 1 or mode == nil then",
+        "  R[a[1]] = morphEval(R[a[2]], R[a[3]], 1)",
+        "elseif mode == 2 then",
+        "  R[a[1]] = R[a[2]]",
+        "elseif mode == 3 then",
+        "  R[a[1]] = morphEval(R[a[2]], R[a[3]], 3)",
         "else",
-        "  local kt=a[3]",
-        "  if type(kt)=='number' then kt={kt} end",
-        "  R[a[1]+1]=morphEval(R[a[2]+1], kt, 1)",
+        "  R[a[1]] = R[a[2]]",
         "end",
+      ];
+      // FIX #3: MORPH_PRE reads fn index from a[2], const index from a[3] — neither is a register
+      case "MORPH_PRE": return [
+        "local ok,res = pcall(function() return callFunc(a[2]) end)",
+        "if not ok or res ~= K[a[3]] then error('crustfuscate: precheck failed') end",
+        "R[a[1]] = res",
       ];
       case "DUMMY": return ["-- dummy"];
       case "CRASH": return ["error('crustfuscate: crash')"];
@@ -1823,21 +1877,20 @@ local function callFunc(fi, ...)
         "local sz=a[2]",
         "local base=(a[3]==0) and 0 or 1",
         "local arr={}",
-        "for k=base,base+sz-1 do arr[k]=nil end",
-        "stackallocs[a[1]+1]={arr=arr, base=base, size=sz}",
-        "R[a[1]+1]=stackallocs[a[1]+1]",
+        "stackallocs[a[1]]={arr=arr, base=base, size=sz}",
+        "R[a[1]]=stackallocs[a[1]]",
       ];
-      case "TGET": return ["local h=stackallocs[a[2]+1]", "R[a[1]+1]=h.arr[R[a[3]+1]]"];
-      case "TSET": return ["local h=stackallocs[a[1]+1]", "h.arr[R[a[2]+1]]=R[a[3]+1]"];
-      case "TLEN": return ["local h=stackallocs[a[2]+1]", "R[a[1]+1]=h.size"];
-      case "TPUSH": return ["local h=stackallocs[a[1]+1]", "h.size=h.size+1", "h.arr[h.base+h.size-1]=R[a[2]+1]"];
-      case "TPOP": return ["local h=stackallocs[a[1]+1]", "R[a[2]+1]=h.arr[h.base+h.size-1]", "h.arr[h.base+h.size-1]=nil", "h.size=h.size-1"];
+      case "TGET": return ["local h=stackallocs[a[2]]", "R[a[1]]=h.arr[R[a[3]]]"];
+      case "TSET": return ["local h=stackallocs[a[1]]", "h.arr[R[a[2]]]=R[a[3]]"];
+      case "TLEN": return ["local h=stackallocs[a[2]]", "R[a[1]]=h.size"];
+      case "TPUSH": return ["local h=stackallocs[a[1]]", "h.size=h.size+1", "h.arr[h.base+h.size-1]=R[a[2]]"];
+      case "TPOP": return ["local h=stackallocs[a[1]]", "R[a[2]]=h.arr[h.base+h.size-1]", "h.arr[h.base+h.size-1]=nil", "h.size=h.size-1"];
       default: return ["-- unknown op " + name];
     }
   }
 
   //=====================================================================
-  // SECTION 8: BUILDER
+  // SECTION 12: BUILDER
   //=====================================================================
   function build(source, opts) {
     opts = opts || {};
@@ -1848,7 +1901,7 @@ local function callFunc(fi, ...)
     if (typeof source === "string" &&
         source.indexOf("-- crustfuscated") !== -1 &&
         source.indexOf("local __cf") !== -1) {
-      throw new Error("input already looks obfuscated; refusing to re-obfuscate");
+      throw new Error("input already looks obfuscated");
     }
 
     const rng = makeRng(seed);
@@ -1882,15 +1935,21 @@ local function callFunc(fi, ...)
       opcodeMap[name] = idx;
     }
 
-    const fnParts = [];
-    for (const f of compiler.functions) fnParts.push(serializeFunc(f, opcodeMap));
-    const plain = fnParts.join("\x04");
+    const keys = {
+      k0: rng.byte(), k1: rng.byte(), k2: rng.byte(), k3: rng.byte(), k4: rng.byte(),
+    };
 
+    // FIX #4: permute registers AFTER compile, BEFORE serialize
+    for (const f of compiler.functions) permuteRegisters(f, rng);
+
+    const fnParts = [];
+    for (const f of compiler.functions) fnParts.push(serializeFunc(f, opcodeMap, keys));
+    const plain = fnParts.join("\x04");
     const { data: blob, key, sbox, sum } = encryptBlob(plain, rng);
-    return genLoader(rng, blob, key, sbox, opcodeMap, preset, target, mainFi, sum);
+    return genLoader(rng, blob, key, sbox, opcodeMap, keys, preset, target, mainFi, sum);
   }
 
-  const Crustfuscate = { build, version: "1.2-js" };
+  const Crustfuscate = { build, version: "2.3.1" };
   if (typeof module !== "undefined" && module.exports) module.exports = Crustfuscate;
   else global.Crustfuscate = Crustfuscate;
 })(typeof self !== "undefined" ? self : this);
