@@ -31,21 +31,21 @@
 
   <style>
     :root {
-      --bg-deep: #071022;
-      --bg-surface: #0f1e3d;
-      --bg-elevated: #152a52;
-      --bg-input: #061024;
-      --border-subtle: #1c3257;
-      --border-strong: #2a4a7a;
-      --text-primary: #eef4ff;
-      --text-secondary: #a8c0e6;
-      --text-muted: #6b85b3;
-      --blue-200: #bae6fd;
-      --blue-300: #7dd3fc;
-      --blue-400: #38bdf8;
-      --blue-500: #0ea5e9;
-      --blue-600: #0284c7;
-      --blue-700: #0369a1;
+      --bg-deep: #f4f3ef;
+      --bg-surface: rgba(255, 255, 255, 0.62);
+      --bg-elevated: rgba(255, 255, 255, 0.78);
+      --bg-input: rgba(255, 255, 255, 0.86);
+      --border-subtle: rgba(255, 255, 255, 0.82);
+      --border-strong: #d7e1e3;
+      --text-primary: #183c50;
+      --text-secondary: #637c88;
+      --text-muted: #8497a0;
+      --blue-200: #e8f7fb;
+      --blue-300: #83cfe0;
+      --blue-400: #55b8d0;
+      --blue-500: #e8894b;
+      --blue-600: #dc7740;
+      --blue-700: #c76132;
       --success: #84cc16;
       --danger: #ef4444;
       --warn: #f59e0b;
@@ -59,8 +59,8 @@
     html, body {
       margin: 0; padding: 0; min-height: 100%;
       background:
-        radial-gradient(900px 520px at 12% -10%, rgba(14, 165, 233, 0.15), transparent 60%),
-        radial-gradient(700px 440px at 90% 0%, rgba(56, 189, 248, 0.08), transparent 55%),
+        radial-gradient(900px 620px at 7% 0%, rgba(247, 185, 143, 0.5), transparent 65%),
+        radial-gradient(900px 620px at 95% 10%, rgba(139, 218, 237, 0.55), transparent 63%),
         var(--bg-deep);
       color: var(--text-primary);
       font-family: var(--sans);
@@ -74,42 +74,36 @@
 
     .app {
       min-height: 100vh; display: flex; flex-direction: column;
-      max-width: 1540px; margin: 0 auto; padding: 16px 20px 20px; gap: 13px;
+      max-width: 1280px; margin: 0 auto; padding: 16px 24px 24px; gap: 18px;
     }
 
     /* ---------- Header ---------- */
     .topbar {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 12px; padding: 12px 16px;
-      background: linear-gradient(180deg, rgba(21, 42, 82, 0.94), rgba(15, 30, 61, 0.94));
-      border: 1px solid var(--border-subtle); border-radius: var(--radius);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+      gap: 12px; padding: 8px 2px;
+      background: transparent;
     }
     .brand { display: flex; align-items: center; gap: 12px; }
     .brand-icon {
       width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
-      background: linear-gradient(135deg, var(--blue-400), var(--blue-700));
-      box-shadow: 0 0 22px rgba(14, 165, 233, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      background: linear-gradient(145deg, #ffc58e, #e8894b);
+      box-shadow: 0 5px 13px rgba(207, 112, 55, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.65);
     }
     .brand-title h1 {
       margin: 0;
-      font-family: "Baloo 2", var(--sans); font-size: 2rem; font-weight: 800;
-      letter-spacing: 0.5px; color: var(--blue-200);
-      text-shadow:
-        -2px -2px 0 var(--blue-700), 2px -2px 0 var(--blue-700),
-        -2px  2px 0 var(--blue-700), 2px  2px 0 var(--blue-700),
-        -3px  0   0 var(--blue-700), 3px  0   0 var(--blue-700),
-         0   -3px 0 var(--blue-700), 0    3px 0 var(--blue-700),
-         0    6px 0 rgba(2, 132, 199, 0.7), 0 9px 14px rgba(0, 0, 0, 0.45);
-      transform: rotate(-1deg); line-height: 1;
+      font-family: "Baloo 2", var(--sans); font-size: 1.55rem; font-weight: 800;
+      letter-spacing: -0.035em; color: var(--text-primary);
+      line-height: 1;
     }
+    .brand-subtitle { margin-top: 4px; color: var(--text-muted); font-size: 0.57rem; font-weight: 800; letter-spacing: 0.19em; text-transform: uppercase; }
     .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
     .status-pill {
       display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px;
-      border-radius: 999px; background: var(--bg-input); border: 1px solid var(--border-subtle);
+      border-radius: 999px; background: rgba(255, 255, 255, 0.52); border: 1px solid rgba(255, 255, 255, 0.8);
       color: var(--text-secondary); font-size: 0.78rem; font-weight: 600;
       cursor: default;
+      box-shadow: 0 3px 12px rgba(33, 69, 82, 0.05);
     }
     .dot {
       width: 8px; height: 8px; border-radius: 50%; background: var(--warn);
@@ -119,26 +113,27 @@
     .dot.error     { background: var(--danger);  box-shadow: 0 0 8px rgba(239, 68, 68, 0.75); }
 
     /* ---------- Buttons ---------- */
-    .btn {
+    .btn { 
       display: inline-flex; align-items: center; justify-content: center; gap: 7px;
       padding: 8px 13px; border-radius: 8px;
       font-size: 0.82rem; font-weight: 600; font-family: inherit;
       cursor: pointer; border: 1px solid var(--border-strong);
       background: var(--bg-elevated); color: var(--text-primary);
-      transition: all 0.15s ease; white-space: nowrap;
+      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.15s ease, background 0.15s ease;
+      white-space: nowrap;
     }
-    .btn:hover:not(:disabled) { border-color: var(--blue-400); background: #1c3a6b; }
+    .btn:hover:not(:disabled) { border-color: var(--blue-400); background: #fff; transform: translateY(-2px); }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
     .btn-primary {
       background: linear-gradient(135deg, var(--blue-500), var(--blue-600));
-      border-color: var(--blue-400); color: #f0f9ff; font-weight: 700; padding: 9px 18px;
-      box-shadow: 0 4px 18px rgba(2, 132, 199, 0.35);
+      border-color: var(--blue-400); color: #fff; font-weight: 700; padding: 9px 18px;
+      box-shadow: 0 5px 16px rgba(207, 112, 55, 0.22);
     }
     .btn-primary:hover:not(:disabled) {
       background: linear-gradient(135deg, var(--blue-400), var(--blue-500));
       border-color: var(--blue-300); transform: translateY(-1px);
-      box-shadow: 0 6px 22px rgba(14, 165, 233, 0.45);
+      box-shadow: 0 7px 20px rgba(207, 112, 55, 0.3);
     }
 
     .btn-sm { padding: 5px 10px; font-size: 0.76rem; border-radius: 6px; }
@@ -221,6 +216,11 @@
       tab-size: 2; white-space: pre; overflow: auto;
     }
     textarea.code-editor::placeholder { color: #3d5477; }
+    #outputCode {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
 
     .pane-footer {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -228,6 +228,11 @@
       background: rgba(6, 16, 36, 0.85); border-top: 1px solid var(--border-subtle);
       font-family: var(--mono); font-size: 0.74rem; color: var(--text-muted);
     }
+    .site-footer {
+      padding: 8px 4px; color: var(--text-muted); font-size: 0.75rem;
+      line-height: 1.5; text-align: center;
+    }
+    .site-footer a { color: var(--text-secondary); }
     .stat-highlight { color: var(--blue-400); font-weight: 700; }
 
     /* ---------- Sandbox console ---------- */
@@ -259,6 +264,163 @@
     .toast.show { opacity: 1; transform: translateY(0); }
 
     .hidden-input { display: none; }
+    [hidden] { display: none !important; }
+
+    .studio-only { display: none; }
+    body.studio-active .studio-only { display: inline-flex; }
+    body.studio-active .nav-studio { display: none; }
+    body:not(.studio-active) .nav-home { display: none; }
+
+    .home-page, .studio-page { display: flex; flex-direction: column; gap: 18px; }
+    .home-hero {
+      position: relative; display: grid; grid-template-columns: 1.05fr 0.95fr;
+      align-items: center; min-height: 480px; overflow: hidden;
+      padding: clamp(32px, 6vw, 72px); border: 1px solid rgba(255,255,255,0.86);
+      border-radius: 32px;
+      background: linear-gradient(112deg, rgba(255, 242, 229, 0.92), rgba(242, 250, 250, 0.91) 53%, rgba(220, 246, 251, 0.94));
+      box-shadow: 0 22px 60px rgba(58, 88, 98, 0.08), inset 0 1px 0 #fff;
+      animation: fade-up 0.7s ease-out both;
+    }
+    .hero-copy { position: relative; z-index: 1; max-width: 570px; animation: fade-up 0.7s 0.08s ease-out both; }
+    .hero-kicker {
+      display: inline-flex; align-items: center; gap: 8px; margin-bottom: 24px;
+      padding: 7px 13px; border-radius: 999px; background: rgba(255,255,255,0.73);
+      color: #a8754d; font-size: 0.7rem; font-weight: 800; letter-spacing: 0.12em;
+      text-transform: uppercase; box-shadow: 0 4px 14px rgba(75, 96, 103, 0.07);
+    }
+    .hero-copy h2 {
+      margin: 0; color: var(--text-primary); font-size: clamp(3.2rem, 7vw, 5.8rem);
+      font-weight: 800; line-height: 0.91; letter-spacing: -0.075em;
+    }
+    .hero-copy h2 span { display: block; color: #e8894b; }
+    .hero-copy p { max-width: 460px; margin: 20px 0 24px; color: #778b95; font-size: 0.98rem; line-height: 1.8; }
+    .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .hero-actions .btn { padding: 11px 18px; border-radius: 12px; }
+    .hero-secondary { text-decoration: none; }
+    .support-dialog, .serial-dialog {
+      width: min(440px, calc(100% - 32px)); padding: 28px;
+      border: 1px solid rgba(255,255,255,0.9); border-radius: 24px;
+      background: linear-gradient(145deg, #fffaf5, #f1fbfc); color: var(--text-primary);
+      box-shadow: 0 24px 70px rgba(24, 60, 80, 0.2);
+    }
+    .support-dialog::backdrop, .serial-dialog::backdrop { background: rgba(24, 60, 80, 0.38); backdrop-filter: blur(4px); }
+    .support-dialog h2, .serial-dialog h2 { margin: 0 0 8px; font-size: 1.45rem; letter-spacing: -0.04em; }
+    .support-dialog p, .serial-dialog p { margin: 0 0 18px; color: var(--text-secondary); font-size: 0.9rem; line-height: 1.6; }
+    .support-invite {
+      display: block; margin-bottom: 20px; padding: 12px 14px; border: 1px solid var(--border-strong);
+      border-radius: 10px; background: rgba(255,255,255,0.72); color: #387e91;
+      font-family: var(--mono); font-size: 0.82rem; overflow-wrap: anywhere;
+    }
+    .support-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .serial-number {
+      display: block; margin-bottom: 20px; padding: 12px 14px; border: 1px solid var(--border-strong);
+      border-radius: 10px; background: rgba(255,255,255,0.72); color: #387e91;
+      font-family: var(--mono); font-size: 1rem; font-weight: 700; letter-spacing: 0.04em;
+      overflow-wrap: anywhere; user-select: all;
+    }
+    .hero-highlights { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 26px; color: #7b9098; font-size: 0.72rem; font-weight: 600; }
+    .hero-highlights span::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 7px 1px 0; border-radius: 50%; background: #76b796; }
+    .hero-visual { position: relative; display: grid; min-height: 345px; place-items: center; animation: fade-up 0.8s 0.18s ease-out both; }
+    .hero-orbit {
+      position: absolute; width: min(78%, 330px); aspect-ratio: 1;
+      border: 1px solid rgba(95, 188, 208, 0.24); border-radius: 50%;
+      animation: orbit-turn 32s linear infinite;
+    }
+    .hero-art-card {
+      position: relative; display: flex; width: min(80%, 330px); min-height: 242px;
+      flex-direction: column; align-items: center; justify-content: center;
+      padding: 26px; border: 1px solid rgba(255,255,255,0.9); border-radius: 30px;
+      background: rgba(255,255,255,0.8); transform: rotate(-4deg);
+      box-shadow: 0 22px 50px rgba(37, 91, 109, 0.13);
+    }
+    .hero-crab { font-size: clamp(6rem, 12vw, 9rem); line-height: 1; filter: drop-shadow(0 10px 12px rgba(217, 115, 49, 0.17)); }
+    .hero-art-caption { margin-top: 18px; color: #8096a0; font-size: 0.63rem; font-weight: 800; letter-spacing: 0.16em; text-align: center; }
+    .art-pill {
+      position: absolute; z-index: 1; padding: 10px 13px; border: 1px solid rgba(255,255,255,0.92);
+      border-radius: 14px; background: rgba(255,255,255,0.84); color: #62808c;
+      font-size: 0.7rem; font-weight: 700; box-shadow: 0 8px 20px rgba(52, 94, 106, 0.08);
+      animation: float-gently 4s ease-in-out infinite;
+    }
+    .art-pill.source { top: 17%; right: 2%; animation-delay: -1s; }
+    .art-pill.lua { bottom: 17%; left: 3%; animation-delay: -2.5s; }
+    .art-pill.protected { right: 4%; bottom: 12%; color: #b57a4d; animation-delay: -0.5s; }
+    .steps-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .step-card {
+      min-height: 126px; padding: 17px 19px; border: 1px solid rgba(255,255,255,0.84);
+      border-radius: 20px; background: rgba(255,255,255,0.54);
+      box-shadow: 0 8px 24px rgba(55, 88, 100, 0.045);
+      animation: fade-up 0.6s ease-out both;
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .step-card:nth-child(1) { animation-delay: 0.25s; }
+    .step-card:nth-child(2) { animation-delay: 0.35s; }
+    .step-card:nth-child(3) { animation-delay: 0.45s; }
+    .step-card:hover { transform: translateY(-4px); box-shadow: 0 14px 30px rgba(55, 88, 100, 0.1); }
+    .step-number { display: grid; width: 30px; height: 30px; place-items: center; margin-bottom: 10px; border-radius: 10px; background: rgba(104, 194, 214, 0.16); color: #64a7b8; font-size: 0.76rem; }
+    .step-card h3 { margin: 0 0 4px; color: #36586a; font-size: 0.79rem; }
+    .step-card p { margin: 0; color: #8a9da4; font-size: 0.73rem; line-height: 1.55; }
+    .studio-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
+    .studio-heading h2 { margin: 0; font-size: clamp(1.7rem, 3vw, 2.4rem); letter-spacing: -0.045em; }
+    .studio-heading p { margin: 5px 0 0; color: var(--text-secondary); font-size: 0.9rem; }
+    .studio-profile { padding: 8px 12px; border-radius: 999px; background: rgba(255,255,255,0.58); color: #a8754d; font-size: 0.72rem; font-weight: 700; }
+    .studio-page .pane {
+      box-shadow: 0 12px 32px rgba(58, 88, 98, 0.07);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .studio-page .pane:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 16px 36px rgba(58, 88, 98, 0.11);
+    }
+    .studio-page .pane-header { background: rgba(255,255,255,0.6); }
+    .studio-page .macro-bar { background: rgba(255,255,255,0.42); }
+    .studio-page .macro-chip:hover { background: #fff; color: var(--text-primary); }
+    body.studio-active .studio-heading { animation: fade-up 0.45s ease-out both; }
+    body.studio-active .studio-page > .controls { animation: fade-up 0.5s 0.08s ease-out both; }
+    body.studio-active .studio-page > .workbench { animation: fade-up 0.55s 0.14s ease-out both; }
+    body.studio-active .workbench > .pane { animation: fade-up 0.5s 0.2s ease-out both; }
+    body.studio-active .workbench > .pane:nth-child(2) { animation-delay: 0.3s; }
+    .console-panel.visible { animation: fade-up 0.35s ease-out both; }
+
+    @keyframes fade-up {
+      from { opacity: 0; transform: translateY(16px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes orbit-turn { to { transform: rotate(360deg); } }
+    @keyframes float-gently {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-7px); }
+    }
+    @keyframes crab-bob {
+      0%, 100% { transform: translateY(0) rotate(-2deg); }
+      50% { transform: translateY(-6px) rotate(2deg); }
+    }
+    .hero-crab { animation: crab-bob 3.6s ease-in-out infinite; }
+    .support-dialog[open], .serial-dialog[open] { animation: dialog-enter 0.22s ease-out both; }
+    @keyframes dialog-enter {
+      from { opacity: 0; transform: translateY(10px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    @media (max-width: 760px) {
+      .app { padding: 12px 14px 18px; gap: 14px; }
+      .home-hero { grid-template-columns: 1fr; min-height: 0; padding: 30px 24px; }
+      .hero-copy h2 { font-size: clamp(3.1rem, 14vw, 5rem); }
+      .hero-visual { min-height: 290px; margin-top: 10px; }
+      .steps-grid { grid-template-columns: 1fr; gap: 10px; }
+      .step-card { min-height: 0; }
+      .studio-heading { align-items: flex-start; flex-direction: column; }
+      .header-actions { gap: 6px; }
+      .status-pill { padding: 6px 9px; font-size: 0.69rem; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
 
     @keyframes spin { to { transform: rotate(360deg); } }
     .spinner {
@@ -274,24 +436,22 @@
     <!-- Header -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f0f9ff"
-               stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
-            <path d="M12 22V12"/>
-            <path d="M21 7l-9 5-9-5"/>
-          </svg>
+        <div class="brand-icon" aria-hidden="true"><span>🦀</span></div>
+        <div class="brand-title">
+          <h1>Crustfuscate</h1>
+          <div class="brand-subtitle">Lua protection studio</div>
         </div>
-        <div class="brand-title"><h1>Crustfuscate</h1></div>
       </div>
 
       <div class="header-actions">
         <span class="status-pill" id="engineStatus">
           <span class="dot" id="statusDot"></span>
-          <span id="statusText">Loading engine…</span>
+          <span id="statusText">Studio loading…</span>
         </span>
 
-        <button class="btn btn-primary" id="obfuscateBtn" disabled>
+        <button class="btn btn-sm nav-home" id="homeNavBtn" data-page="home" type="button">← Home</button>
+        <button class="btn btn-sm btn-primary nav-studio" id="studioNavBtn" data-page="studio" type="button">Open studio ↗</button>
+        <button class="btn btn-primary studio-only" id="obfuscateBtn" type="button" disabled>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
@@ -301,9 +461,75 @@
       </div>
     </header>
 
+    <main class="home-page" id="homePage">
+      <section class="home-hero">
+        <div class="hero-copy">
+          <div class="hero-kicker">✦ Lua protection studio</div>
+          <h2>Your code.<span>Under lock.</span>Under shell.</h2>
+          <p>Welcome to Crustfuscate — a focused workspace for preparing Lua and Luau source, selecting a target, and managing your output.</p>
+          <div class="hero-actions">
+            <button class="btn btn-primary" data-page="studio" type="button">Start obfuscating →</button>
+            <a class="btn hero-secondary" href="#how-it-works">How it works ↓</a>
+            <button class="btn hero-secondary" id="customerServiceBtn" type="button">Customer service</button>
+          </div>
+          <div class="hero-highlights">
+            <span>Lua 5.1 support</span>
+            <span>Luau target</span>
+            <span>Simple file workflow</span>
+          </div>
+        </div>
+        <div class="hero-visual" aria-label="Crustfuscate protection illustration">
+          <div class="hero-orbit"></div>
+          <div class="art-pill source">✦ Source in</div>
+          <div class="art-pill lua">.lua · .luau</div>
+          <div class="art-pill protected">Protected output ↗</div>
+          <div class="hero-art-card">
+            <div class="hero-crab" aria-hidden="true">🦀</div>
+            <div class="hero-art-caption">CRUSTFUSCATE · STAY PROTECTED</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="steps-grid" id="how-it-works" aria-label="How it works">
+        <article class="step-card">
+          <div class="step-number">01</div>
+          <h3>Add your source</h3>
+          <p>Paste Lua code into the editor or upload a local script file.</p>
+        </article>
+        <article class="step-card">
+          <div class="step-number">02</div>
+          <h3>Choose your target</h3>
+          <p>Select your Lua target and configure the studio options.</p>
+        </article>
+        <article class="step-card">
+          <div class="step-number">03</div>
+          <h3>Manage your output</h3>
+          <p>Copy or download the result when your engine is ready.</p>
+        </article>
+      </section>
+    </main>
+
+    <section class="studio-page" id="studioPage" hidden>
+      <div class="studio-heading">
+        <div>
+          <h2>Obfuscation studio</h2>
+          <p>Prepare your Lua source and manage the generated output.</p>
+        </div>
+        <span class="studio-profile" id="profileBadge">Max profile</span>
+      </div>
+
     <!-- Controls -->
     <section class="controls">
       <div class="control-group">
+        <div class="field">
+          <label for="buildProfile">Build profile</label>
+          <select id="buildProfile">
+            <option value="compact">Compact · smaller/faster</option>
+            <option value="balanced">Balanced</option>
+            <option value="max" selected>Max</option>
+          </select>
+        </div>
+
         <div class="field">
           <label for="targetSelect">Target</label>
           <select id="targetSelect">
@@ -314,22 +540,20 @@
         </div>
 
         <div class="field">
-          <label for="presetSelect">Preset</label>
-          <select id="presetSelect">
-            <option value="fast">fast</option>
-            <option value="standard" selected>standard</option>
-            <option value="strong">strong</option>
-            <option value="max">max</option>
-          </select>
-        </div>
-
-        <div class="field">
           <label for="seedInput">Seed</label>
           <div class="seed-wrap">
             <input type="number" id="seedInput" placeholder="random" min="1" step="1" />
             <button class="btn btn-sm" id="randomSeedBtn" title="Random seed">🎲</button>
             <button class="btn btn-sm" id="clearSeedBtn" title="Clear seed">✕</button>
           </div>
+        </div>
+
+        <div class="field">
+          <label for="scrambleOpcodes">Opcode mangling</label>
+          <select id="scrambleOpcodes">
+            <option value="enabled" selected>enabled</option>
+            <option value="disabled">disabled</option>
+          </select>
         </div>
       </div>
     </section>
@@ -407,9 +631,32 @@
       </div>
       <div class="console-body" id="consoleBody"></div>
     </section>
+    </section>
+    <footer class="site-footer">
+      © 2026 anx_0 · Crustfuscate source code is licensed under the
+      <a href="./LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>.
+      Review separate rights for submitted code and generated output.
+    </footer>
   </div>
 
   <div class="toast" id="toast"></div>
+  <dialog class="support-dialog" id="supportDialog" aria-labelledby="supportDialogTitle" aria-describedby="supportDialogDescription">
+    <h2 id="supportDialogTitle">Need a hand?</h2>
+    <p id="supportDialogDescription">Join our Discord community for customer service and support.</p>
+    <a class="support-invite" href="https://discord.gg/J73hGz7NJq" target="_blank" rel="noopener noreferrer">https://discord.gg/J73hGz7NJq</a>
+    <div class="support-dialog-actions">
+      <button class="btn" id="closeSupportDialogBtn" type="button">Close</button>
+      <a class="btn btn-primary" href="https://discord.gg/J73hGz7NJq" target="_blank" rel="noopener noreferrer">Join Discord ↗</a>
+    </div>
+  </dialog>
+  <dialog class="serial-dialog" id="serialDialog" aria-labelledby="serialDialogTitle" aria-describedby="serialDialogDescription">
+    <h2 id="serialDialogTitle">Obfuscation complete!</h2>
+    <p id="serialDialogDescription">Your serial number is included in the generated code.</p>
+    <output class="serial-number" id="serialNumberOutput"></output>
+    <div class="support-dialog-actions">
+      <button class="btn btn-primary" id="closeSerialDialogBtn" type="button">Done</button>
+    </div>
+  </dialog>
 
   <script>
     (function () {
@@ -435,12 +682,24 @@ print("Total:", total)`;
 
       // ---- DOM refs ----
       const el = {
+        homePage:         document.getElementById("homePage"),
+        studioPage:       document.getElementById("studioPage"),
+        customerServiceBtn: document.getElementById("customerServiceBtn"),
+        supportDialog:    document.getElementById("supportDialog"),
+        closeSupportDialogBtn: document.getElementById("closeSupportDialogBtn"),
+        serialDialog:     document.getElementById("serialDialog"),
+        serialNumberOutput: document.getElementById("serialNumberOutput"),
+        closeSerialDialogBtn: document.getElementById("closeSerialDialogBtn"),
+        homeNavBtn:       document.getElementById("homeNavBtn"),
+        studioNavBtn:     document.getElementById("studioNavBtn"),
         statusDot:        document.getElementById("statusDot"),
         statusText:       document.getElementById("statusText"),
         obfuscateBtn:     document.getElementById("obfuscateBtn"),
+        buildProfile:     document.getElementById("buildProfile"),
+        profileBadge:     document.getElementById("profileBadge"),
         targetSelect:     document.getElementById("targetSelect"),
-        presetSelect:     document.getElementById("presetSelect"),
         seedInput:        document.getElementById("seedInput"),
+        scrambleOpcodes:  document.getElementById("scrambleOpcodes"),
         randomSeedBtn:    document.getElementById("randomSeedBtn"),
         clearSeedBtn:     document.getElementById("clearSeedBtn"),
         errorBox:         document.getElementById("errorBox"),
@@ -461,8 +720,14 @@ print("Total:", total)`;
         closeConsoleBtn:  document.getElementById("closeConsoleBtn"),
         toast:            document.getElementById("toast")
       };
+      let serialCounter = 0;
 
       // ---- Helpers ----
+      function createSerialNumber() {
+        serialCounter += 1;
+        return "CF-" + Date.now() + "-" + String(serialCounter).padStart(4, "0");
+      }
+
       function showToast(msg) {
         el.toast.textContent = msg;
         el.toast.classList.add("show");
@@ -473,6 +738,19 @@ print("Total:", total)`;
       function setStatus(kind, text) {
         el.statusDot.className = "dot " + (kind || "");
         el.statusText.textContent = text;
+      }
+
+      function activatePage(page, pushHistory) {
+        const studioVisible = page === "studio";
+        el.homePage.hidden = studioVisible;
+        el.studioPage.hidden = !studioVisible;
+        document.body.classList.toggle("studio-active", studioVisible);
+        document.title = studioVisible ? "Obfuscate · Crustfuscate" : "Crustfuscate";
+        if (pushHistory !== false) {
+          const hash = studioVisible ? "#studio" : "#home";
+          if (window.location.hash !== hash) window.history.pushState({ page }, "", hash);
+        }
+        window.scrollTo(0, 0);
       }
 
       function showError(msg) {
@@ -520,7 +798,6 @@ print("Total:", total)`;
         el.obfuscateBtn.innerHTML = '<span class="spinner"></span>Working…';
 
         const target = el.targetSelect.value;
-        const preset = el.presetSelect.value;
         const rawSeed = el.seedInput.value.trim();
         const seed = rawSeed === "" ? null : parseInt(rawSeed, 10);
 
@@ -529,9 +806,14 @@ print("Total:", total)`;
           // Yield one tick so the spinner paints before the synchronous build runs.
           await new Promise(r => setTimeout(r, 0));
 
-          const out = window.Crustfuscate.build(source, { target, preset, seed });
+          const scrambleOpcodes = el.scrambleOpcodes.value === "enabled";
+          const profile = el.buildProfile.value;
+          const generatedCode = window.Crustfuscate.build(source, { target, seed, scrambleOpcodes, profile });
+          const serialNumber = createSerialNumber();
+          const out = "-- Crustfuscate Serial: " + serialNumber + "\n" + generatedCode;
           const dt = Math.round(performance.now() - t0);
           el.outputCode.value = out;
+          el.serialNumberOutput.textContent = serialNumber;
 
           const inBytes  = new Blob([source]).size || 1;
           const outBytes = new Blob([out]).size;
@@ -542,6 +824,7 @@ print("Total:", total)`;
 
           updateStats();
           showToast("Done");
+          el.serialDialog.showModal();
         } catch (err) {
           showError((err && err.message) || String(err));
         } finally {
@@ -617,6 +900,21 @@ print("Total:", total)`;
 
       // ---- Wire events ----
       el.inputCode.addEventListener("input", updateStats);
+      el.customerServiceBtn.addEventListener("click", () => el.supportDialog.showModal());
+      el.closeSupportDialogBtn.addEventListener("click", () => el.supportDialog.close());
+      el.closeSerialDialogBtn.addEventListener("click", () => el.serialDialog.close());
+      el.serialDialog.addEventListener("click", (event) => {
+        if (event.target === el.serialDialog) el.serialDialog.close();
+      });
+      el.supportDialog.addEventListener("click", (event) => {
+        if (event.target === el.supportDialog) el.supportDialog.close();
+      });
+      document.querySelectorAll("[data-page]").forEach((button) => {
+        button.addEventListener("click", () => activatePage(button.getAttribute("data-page")));
+      });
+      window.addEventListener("popstate", () => {
+        activatePage(window.location.hash === "#studio" ? "studio" : "home", false);
+      });
 
       el.randomSeedBtn.addEventListener("click", () => {
         el.seedInput.value = Math.floor(Math.random() * 2147483646) + 1;
@@ -626,6 +924,10 @@ print("Total:", total)`;
       });
 
       el.obfuscateBtn.addEventListener("click", handleObfuscate);
+      el.buildProfile.addEventListener("change", () => {
+        const label = el.buildProfile.options[el.buildProfile.selectedIndex].text;
+        el.profileBadge.textContent = label.split(" ·")[0] + " profile";
+      });
       el.inputCode.addEventListener("keydown", (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
           e.preventDefault();
@@ -700,13 +1002,15 @@ print("Total:", total)`;
       // ---- Boot ----
       el.inputCode.value = SAMPLE_SCRIPT;
       updateStats();
+      activatePage(window.location.hash === "#studio" ? "studio" : "home", false);
 
       if (!window.Crustfuscate || typeof window.Crustfuscate.build !== "function") {
         setStatus("error", "crustfuscate.js not loaded");
         showError("crustfuscate.js failed to load. Check that it sits next to index.html " +
                   "and that you are serving over http://.");
       } else {
-        setStatus("connected", "v" + window.Crustfuscate.version);
+        setStatus("connected", "Studio ready");
+        document.getElementById("engineStatus").title = "Crustfuscate v" + window.Crustfuscate.version;
         el.obfuscateBtn.disabled = false;
       }
     })();

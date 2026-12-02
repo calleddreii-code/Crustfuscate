@@ -1,6 +1,7 @@
 /* Crustfuscate — JS port of the Lua obfuscator engine (v2.3.3)
  * API:
- *   Crustfuscate.build(source, { target, preset, seed }) -> string (obfuscated Lua)
+ *   Crustfuscate.build(source, { target, seed, scrambleOpcodes, profile }) -> string (obfuscated Lua)
+ *   profile: "compact" | "balanced" | "max" (defaults to "max")
  *   Crustfuscate.version
  */
 (function (root) {
