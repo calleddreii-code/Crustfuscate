@@ -34,6 +34,15 @@
     for (let i = 0; i < data.length; i++) s = (s * 31 + data.charCodeAt(i)) % 4294967291;
     return s;
   }
+  function checksumAdler32(data) {
+    let a = 1;
+    let b = 0;
+    for (let i = 0; i < data.length; i++) {
+      a = (a + data.charCodeAt(i)) % 65521;
+      b = (b + a) % 65521;
+    }
+    return b * 65536 + a;
+  }
   function xorBytesWithKey(data, key) {
     const out = [];
     const klen = key.length;
@@ -54,10 +63,11 @@
     for (let i = 0; i < data.length; i++) out.push(String.fromCharCode(xorByte(data.charCodeAt(i), i % 256)));
     data = out.join("");
     const sum = checksum(plain);
-    return { data, key, sbox, sum };
+    const adler = checksumAdler32(plain);
+    return { data, key, sbox, sum, adler };
   }
 
   //=====================================================================
   // 
-  return { makeSbox, applySbox, applyRot, checksum, xorBytesWithKey, encryptBlob };
+  return { makeSbox, applySbox, applyRot, checksum, checksumAdler32, xorBytesWithKey, encryptBlob };
 });

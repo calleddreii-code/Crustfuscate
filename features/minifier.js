@@ -23,7 +23,8 @@
     let output = "";
     let position = 0;
     let pendingSpace = false;
-    if (source.indexOf("-- Crustfuscate ") === 0) {
+    if (source.indexOf("-- Crustfuscate ") === 0 ||
+        source.indexOf("-- [[ Obfuscated using Crustfuscate ") === 0) {
       const newline = source.indexOf("\n");
       if (newline < 0) return source.trim();
       output = source.slice(0, newline).trimEnd() + "\n";

@@ -10,6 +10,23 @@
   const { xorByte } = deps.compiler;
   // SECTION 9: SERIALIZATION + PER-INSTRUCTION ENCRYPTION
   //=====================================================================
+  const OPCODE_TOKEN_ALPHABET = "!#$%&()*+,-./:;?";
+
+  function encodeOpcodeToken(value) {
+    const byte = value & 0xFF;
+    return OPCODE_TOKEN_ALPHABET.charAt(byte >>> 4) + OPCODE_TOKEN_ALPHABET.charAt(byte & 0x0F);
+  }
+
+  function decodeOpcodeToken(token) {
+    if (typeof token !== "string" || token.length !== 2) {
+      throw new Error("invalid opcode token");
+    }
+    const high = OPCODE_TOKEN_ALPHABET.indexOf(token.charAt(0));
+    const low = OPCODE_TOKEN_ALPHABET.indexOf(token.charAt(1));
+    if (high < 0 || low < 0) throw new Error("invalid opcode token");
+    return high * 16 + low;
+  }
+
   function encodeUtf8Hex(value) {
     let hex = "";
     for (const character of String(value)) {
@@ -39,10 +56,39 @@
     return tag("unknown") + String(c.v);
   }
 
-  function encryptInstruction(ins, opcodeMap, keys) {
-    const op = opcodeMap[ins.op];
+  function createOpcodeScramble(rng) {
+    const oddMultipliers = [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31,
+      33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63,
+      65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87, 89, 91, 93, 95,
+      97, 99, 101, 103, 105, 107, 109, 111, 113, 115, 117, 119, 121, 123, 125, 127,
+      129, 131, 133, 135, 137, 139, 141, 143, 145, 147, 149, 151, 153, 155, 157, 159,
+      161, 163, 165, 167, 169, 171, 173, 175, 177, 179, 181, 183, 185, 187, 189, 191,
+      193, 195, 197, 199, 201, 203, 205, 207, 209, 211, 213, 215, 217, 219, 221, 223,
+      225, 227, 229, 231, 233, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255];
+    return {
+      mul: oddMultipliers[rng.int(0, oddMultipliers.length - 1)],
+      add: rng.byte(),
+      xor: rng.byte(),
+    };
+  }
+
+  function mangleOpcodeId(id, scramble) {
+    if (!scramble) return id & 0xFF;
+    return ((((id ^ scramble.xor) & 0xFF) * scramble.mul + scramble.add) & 0xFF);
+  }
+
+  function scrambleOpcodeMap(opcodeMap, rng) {
+    const scramble = rng && typeof rng.int === "function" ? createOpcodeScramble(rng) : null;
+    if (!scramble) return { map: opcodeMap, scramble: null };
+    const map = {};
+    for (const name in opcodeMap) map[name] = mangleOpcodeId(opcodeMap[name], scramble);
+    return { map, scramble };
+  }
+
+  function encryptInstruction(ins, opcodeMap, keys, opcodeScramble) {
+    const op = mangleOpcodeId(opcodeMap[ins.op], opcodeScramble);
     const eop = xorByte(op, keys.k0);
-    const fields = [String(eop)];
+    const fields = [encodeOpcodeToken(eop)];
     for (let i = 0; i < 4; i++) {
       const raw = (i < ins.args.length && typeof ins.args[i] === "number") ? (ins.args[i] | 0) : 0;
       const k = keys["k" + (i + 1)];
@@ -56,7 +102,7 @@
     return fields.join("\x01");
   }
 
-  function serializeFunc(f, opcodeMap, keys, typeMap) {
+  function serializeFunc(f, opcodeMap, keys, typeMap, opcodeScramble) {
     const parts = [];
     const upvalues = (f.upvalues || [])
       .map(upvalue => (upvalue.instack ? "i" : "u") + upvalue.index)
@@ -67,12 +113,23 @@
     for (const c of f.consts) consts.push(serializeConst(c, typeMap));
     parts.push("K" + consts.join("\x01"));
     const code = [];
-    for (const ins of f.code) code.push(encryptInstruction(ins, opcodeMap, keys));
+    for (const ins of f.code) code.push(encryptInstruction(ins, opcodeMap, keys, opcodeScramble));
     parts.push("C" + code.join("\x02"));
     return parts.join("\x03");
   }
 
   //=====================================================================
   // 
-  return { encodeUtf8Hex, serializeConst, encryptInstruction, serializeFunc };
+  return {
+    OPCODE_TOKEN_ALPHABET,
+    encodeOpcodeToken,
+    decodeOpcodeToken,
+    encodeUtf8Hex,
+    serializeConst,
+    createOpcodeScramble,
+    mangleOpcodeId,
+    scrambleOpcodeMap,
+    encryptInstruction,
+    serializeFunc,
+  };
 });

@@ -7,7 +7,7 @@
   }
 })(typeof self !== "undefined" ? self : this, function (deps) {
   "use strict";
-  const { makeRng } = deps.rng; const { Lexer } = deps.lexer; const { Parser } = deps.parser; const { validate } = deps.ast; const { checkReserved } = deps.macros; const { injectJunk } = deps.junk; const { applyFlatten } = deps.flatten; const { ISA, Compiler } = deps.compiler; const { permuteRegisters } = deps.registers; const { serializeFunc } = deps.serialization; const { encryptBlob } = deps.encryption; const { genLoader } = deps.loader;
+  const { makeRng } = deps.rng; const { Lexer } = deps.lexer; const { Parser } = deps.parser; const { validate } = deps.ast; const { checkReserved } = deps.macros; const { injectJunk } = deps.junk; const { applyFlatten } = deps.flatten; const { ISA, Compiler } = deps.compiler;   const { permuteRegisters } = deps.registers; const { serializeFunc, createOpcodeScramble } = deps.serialization; const { encryptBlob } = deps.encryption; const { genLoader } = deps.loader;
   const { minifyLua } = typeof module !== "undefined" && module.exports
     ? require("./minifier.js")
     : globalThis.CrustfuscateFeatures.minifier;
@@ -21,7 +21,18 @@
   //=====================================================================
   function build(source, opts) {
     opts = opts || {};
-    const preset = opts.preset || "standard";
+    const profiles = {
+      compact: { density: 0, flatten: false },
+      balanced: { density: 4, flatten: false },
+      max: { density: 12, flatten: true },
+    };
+    const profileName = opts.profile || "max";
+    const profile = Object.prototype.hasOwnProperty.call(profiles, profileName)
+      ? profiles[profileName]
+      : null;
+    if (!profile) {
+      throw new Error("unsupported profile: " + profileName + " (expected compact, balanced, or max)");
+    }
     const target = opts.target || "lua51";
     const seed = opts.seed;
     if (!["lua51", "lua54", "luau"].includes(target)) {
@@ -30,7 +41,8 @@
 
     if (typeof source === "string" &&
         (source.indexOf("-- obfuscated with crustfuscate") !== -1 ||
-         source.indexOf("-- Crustfuscate ") !== -1) &&
+         source.indexOf("-- Crustfuscate ") !== -1 ||
+         source.indexOf("-- [[ Obfuscated using Crustfuscate ") !== -1) &&
         source.indexOf("local __cf") !== -1) {
       throw new Error("input already looks obfuscated");
     }
@@ -39,10 +51,8 @@
     const ast = parse(source);
     checkReserved(ast);
 
-    const density = ({ fast: 2, standard: 5, strong: 8, max: 12 })[preset];
-    if (density === undefined) throw new Error("unknown preset: " + preset);
-    if (density > 0) injectJunk(ast, rng, density);
-    if (preset === "strong" || preset === "max" || preset === "standard") applyFlatten(ast, rng);
+    if (profile.density > 0) injectJunk(ast, rng, profile.density);
+    if (profile.flatten) applyFlatten(ast, rng);
 
     const compiler = new Compiler(rng);
     const mainFi = compiler.compileFunction(ast);
@@ -64,6 +74,7 @@
       used.add(idx);
       opcodeMap[name] = idx;
     }
+    const opcodeScramble = opts.scrambleOpcodes === false ? null : createOpcodeScramble(rng);
 
     const keys = {
       k0: rng.byte(), k1: rng.byte(), k2: rng.byte(), k3: rng.byte(), k4: rng.byte(),
@@ -84,10 +95,10 @@
     for (const f of compiler.functions) permuteRegisters(f, rng);
 
     const fnParts = [];
-    for (const f of compiler.functions) fnParts.push(serializeFunc(f, opcodeMap, keys, typeMap));
+    for (const f of compiler.functions) fnParts.push(serializeFunc(f, opcodeMap, keys, typeMap, opcodeScramble));
     const plain = fnParts.join("\x04");
-    const { data: blob, key, sbox, sum } = encryptBlob(plain, rng);
-    return minifyLua(genLoader(rng, blob, key, sbox, opcodeMap, keys, preset, target, mainFi, sum, typeMap));
+    const { data: blob, key, sbox, sum, adler } = encryptBlob(plain, rng);
+    return minifyLua(genLoader(rng, blob, key, sbox, opcodeMap, keys, mainFi, sum, adler, typeMap, opcodeScramble));
   }
   return { build, parse };
 });

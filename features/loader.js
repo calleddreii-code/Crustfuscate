@@ -10,6 +10,9 @@
 })(typeof self !== "undefined" ? self : this, function (deps) {
   "use strict";
   const { emitLoop } = deps.vm;
+  const { mangleOpcodeId, OPCODE_TOKEN_ALPHABET } = typeof module !== "undefined" && module.exports
+    ? require("./serialization.js")
+    : globalThis.CrustfuscateFeatures.serialization;
 
   // SECTION 11: LOADER EMITTER
   //=====================================================================
@@ -69,9 +72,9 @@ local function morphEval(v, keyTbl, mode)
 end
 `;
 
-  function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, keys, preset, target, mainFi, integritySum, typeMap) {
+  function genLoader(rng, encryptedBlob, key, sbox, opcodeMap, keys, mainFi, integritySum, integrityAdler, typeMap, opcodeScramble) {
     const nameFor = {};
-    for (const name in opcodeMap) nameFor[opcodeMap[name]] = name;
+    for (const name in opcodeMap) nameFor[mangleOpcodeId(opcodeMap[name], opcodeScramble)] = name;
 
     const dispatchOrder = [];
     for (const k in nameFor) dispatchOrder.push(parseInt(k, 10));
@@ -99,6 +102,12 @@ end
       (integritySum >>> 16) & 0xFF,
       (integritySum >>> 24) & 0xFF,
     ], 8);
+    const adlerBlocks = alphanumericBlocks([
+      integrityAdler & 0xFF,
+      (integrityAdler >>> 8) & 0xFF,
+      (integrityAdler >>> 16) & 0xFF,
+      (integrityAdler >>> 24) & 0xFF,
+    ], 8);
 
     const blobBytes = [];
     for (let i = 0; i < encryptedBlob.length; i++) blobBytes.push(encryptedBlob.charCodeAt(i));
@@ -119,8 +128,13 @@ end
       ",unknown=" + JSON.stringify(typeMap.unknown) + "}";
 
     const L = [];
-    L.push("-- Crustfuscate v2.3.3 | target=" + (target || "lua51") + " | preset=" + (preset || "standard"));
-    L.push("return(function()");
+    L.push("-- [[ Obfuscated using Crustfuscate discord.gg/J73hGz7NJq https://custfuscate.cv/ ]]");
+    L.push("return setmetatable({}, {__call=function()");
+    L.push("if type(string)~='table' or type(string.find)~='function' or type(string.sub)~='function' or type(string.byte)~='function' or type(string.char)~='function' or type(string.gmatch)~='function' or type(string.match)~='function' then error('crustfuscate: incompatible Lua environment (string library)',0) end");
+    L.push("if type(table)~='table' or type(table.concat)~='function' or type(ipairs)~='function' then error('crustfuscate: incompatible Lua environment (table library)',0) end");
+    L.push("if type(math)~='table' or type(math.floor)~='function' or type(math.max)~='function' then error('crustfuscate: incompatible Lua environment (math library)',0) end");
+    L.push("if type(tonumber)~='function' or type(tostring)~='function' or type(pcall)~='function' or type(select)~='function' or type(pairs)~='function' then error('crustfuscate: incompatible Lua environment (base library)',0) end");
+    L.push("if type(table.unpack or unpack)~='function' then error('crustfuscate: incompatible Lua environment (unpack)',0) end");
     L.push("local unpack = table.unpack or unpack");
     L.push(MORPH_EVAL_LUA.trim());                   // FIX #1
     L.push("local __cf = {}");
@@ -129,9 +143,12 @@ end
     L.push("local function __bytes(blocks)");
     L.push("  local out={}");
     L.push("  for _,block in ipairs(blocks) do");
+    L.push("    if #block%2~=0 then error('crustfuscate: invalid encoded data') end");
     L.push("    for i=1,#block,2 do");
-    L.push("      local hi=string.find(ALPH,block:sub(i,i),1,true)-1");
-    L.push("      local lo=string.find(ALPH,block:sub(i+1,i+1),1,true)-1");
+    L.push("      local hi=string.find(ALPH,block:sub(i,i),1,true)");
+    L.push("      local lo=string.find(ALPH,block:sub(i+1,i+1),1,true)");
+    L.push("      if not hi or not lo then error('crustfuscate: invalid encoded data') end");
+    L.push("      hi=hi-1; lo=lo-1");
     L.push("      out[#out+1]=hi*62+lo");
     L.push("    end");
     L.push("  end");
@@ -145,6 +162,8 @@ end
     L.push("  local BLOB=__bytes({" + blobBlocks.map(block => JSON.stringify(block)).join(",") + "})");
     L.push("  local IB=__bytes({" + integrityBlocks.map(block => JSON.stringify(block)).join(",") + "})");
     L.push("  local INTEGRITY=IB[1]*1.0+IB[2]*256.0+IB[3]*65536.0+IB[4]*16777216.0");
+    L.push("  local AB=__bytes({" + adlerBlocks.map(block => JSON.stringify(block)).join(",") + "})");
+    L.push("  local ADLER=AB[1]*1.0+AB[2]*256.0+AB[3]*65536.0+AB[4]*16777216.0");
     L.push("  local function unrot(b,r) return (b % 2^r) * 2^(8-r) + math.floor(b/2^r) end");
     L.push("  local function invsbox(b) for i=0,255 do if SBOX[i+1]==b then return i end end return b end");
     L.push("  local d={}");
@@ -157,6 +176,8 @@ end
     L.push("  local plain='' for i=1,#d do plain=plain..string.char(d[i]) end");
     L.push("  local sum=0 for i=1,#plain do sum=(sum*31.0+plain:byte(i))%4294967291.0 end");
     L.push("  if sum ~= INTEGRITY then error('crustfuscate: tamper detected') end");
+    L.push("  local a,b=1,0 for i=1,#plain do a=(a+plain:byte(i))%65521; b=(b+a)%65521 end");
+    L.push("  if b*65536.0+a ~= ADLER then error('crustfuscate: tamper detected (secondary integrity check)') end");
     L.push("  __cf.plain=plain");
     L.push("end");
 
@@ -206,7 +227,7 @@ end
     L.push("          if not i then break end");
     L.push("        end");
     L.push("      end");
-    L.push("      __funcs[#__funcs+1]={nparams=nparams, vararg=vararg, regs=regs, native=native, upvalues=upvalues, consts=consts, codeStr=codeStr}");
+    L.push("      __funcs[#__funcs+1]={nparams=nparams, vararg=vararg, regs=regs, native=native, upvalues=upvalues, consts=consts, codeStr=codeStr, opk=OPK}");
     L.push("    end");
     L.push("    if not fi then break end");
     L.push("  end");
@@ -227,9 +248,9 @@ end
 
     L.push("local __OPS=__bytes({" + dispatchBlocks.map(block => JSON.stringify(block)).join(",") + "})");
 
-    L.push(emitLoop(dispatchOrder, nameFor));
+    L.push(emitLoop(dispatchOrder, nameFor, OPCODE_TOKEN_ALPHABET));
     L.push("return callFunc(" + mainFi + ")");
-    L.push("end)()");
+    L.push("end})()");
 
     return L.join("\n");
   }
