@@ -9,9 +9,10 @@ const { makeRng } = require("../features/rng.js");
 const { applyFlatten } = require("../features/flatten.js");
 const { ISA, Compiler } = require("../features/compiler.js");
 const { permuteRegisters } = require("../features/registers.js");
-const { encodeUtf8Hex, serializeConst, encryptInstruction, serializeFunc } = require("../features/serialization.js");
+const { OPCODE_TOKEN_ALPHABET, encodeOpcodeToken, decodeOpcodeToken, encodeUtf8Hex, serializeConst, createOpcodeScramble, mangleOpcodeId, scrambleOpcodeMap, encryptInstruction, serializeFunc } = require("../features/serialization.js");
 const { minifyLua } = require("../features/minifier.js");
 const { emitLoop, handlerFor } = require("../features/vm.js");
+const { checksumAdler32 } = require("../features/encryption.js");
 const { randIdent } = require("../features/junk.js");
 const { encodeAlphanumericBytes, alphanumericBlocks } = require("../features/loader.js");
 
@@ -64,6 +65,27 @@ test("parse returns a validated AST and walks every node", () => {
   assert.throws(() => validate({ kind: "Chunk", body: [{ kind: "Mystery" }] }), /unknown AST node kind/);
 });
 
+test("AST validation follows parser-native expression fields", () => {
+  const ast = Crustfuscate.parse('local result = 1 + 2\nlocal label = "done"\nreturn result');
+  const kinds = new Set();
+  walk(ast, node => kinds.add(node.kind));
+  assert.ok(kinds.has("BinOp"));
+  assert.ok(kinds.has("Number"));
+  assert.ok(kinds.has("String"));
+
+  const sample = [
+    'local secret = CFS_ENCSTR("Hello from Crustfuscate!")',
+    "local magic = CFS_ENCNUM(42)",
+    "local function greet(name)",
+    '  if CFS_OBFUSCATED then print("[VM] " .. secret .. " -> " .. tostring(name)) end',
+    '  local score = CFS_REWRITE(magic + 8, { preset = "standard" })',
+    "  return score",
+    "end",
+    "return greet(\"User\")",
+  ].join("\n");
+  assert.doesNotThrow(() => Crustfuscate.build(sample, { seed: 1 }));
+});
+
 test("Luau type aliases and annotations remain in the AST and compile away", () => {
   const source = [
     "export type Box<T> = { value: T, next: Box<T>? }",
@@ -82,7 +104,8 @@ test("Luau type aliases and annotations remain in the AST and compile away", () 
   assert.equal(ast.body[2].func.paramTypes[0], "T");
   assert.equal(ast.body[2].func.returnType, "T");
   assert.equal(ast.body[2].func.genericParams[0].name, "T");
-  assert.match(Crustfuscate.build(source, { seed: 12, preset: "fast", target: "luau" }), /Crustfuscate v2\.3\.3 \| target=luau/);
+  assert.ok(Crustfuscate.build(source, { seed: 12, preset: "fast", target: "luau" })
+    .startsWith("-- [[ Obfuscated using Crustfuscate discord.gg/J73hGz7NJq https://custfuscate.cv/ ]]"));
 });
 
 test("Luau if-expressions and type casts parse and compile", () => {
@@ -141,9 +164,11 @@ test("control-flow flattening does not capture break/return inside do blocks", (
 
 test("VM defines handlers for every compiler opcode", () => {
   for (const opcode of ISA) assert.ok(handlerFor(opcode).length, opcode);
-  const runtime = emitLoop(ISA.map((_, index) => index), Object.fromEntries(ISA.map((name, index) => [index, name])));
+  const runtime = emitLoop(ISA.map((_, index) => index), Object.fromEntries(ISA.map((name, index) => [index, name])), OPCODE_TOKEN_ALPHABET);
   assert.match(runtime, /callFunc = function/);
-  assert.match(runtime, /while pc <= #codeArr do/);
+  assert.match(runtime, /while pc <= ncode do/);
+  assert.match(runtime, /code = __decode\(F\.codeStr, OPK\)/);
+  assert.match(runtime, /F\.decoded = code/);
   assert.match(runtime, /op == __OPS\[/);
   assert.doesNotMatch(runtime, /op == \"[A-Z_]+\"/);
 });
@@ -192,12 +217,49 @@ test("string constants are UTF-8 encoded and cannot break serialization delimite
   assert.match(built, /invalid string constant/);
 });
 
+test("opcode scrambling creates a per-build bijective mangled opcode map", () => {
+  for (let value = 0; value < 256; value++) {
+    const token = encodeOpcodeToken(value);
+    assert.equal(token.length, 2);
+    assert.equal(decodeOpcodeToken(token), value);
+    assert.ok([...token].every(character => OPCODE_TOKEN_ALPHABET.includes(character)));
+  }
+  assert.throws(() => decodeOpcodeToken("00"), /invalid opcode token/);
+
+  const rng = makeRng(909);
+  const opcodeMap = Object.fromEntries(ISA.map((name, index) => [name, index + 10]));
+  const result = scrambleOpcodeMap(opcodeMap, rng);
+  assert.ok(result.scramble);
+  assert.equal(new Set(Object.values(result.map)).size, ISA.length);
+  for (const name of ISA) {
+    assert.equal(result.map[name], mangleOpcodeId(opcodeMap[name], result.scramble));
+  }
+
+  const enabled = Crustfuscate.build("return 7", { seed: 909, preset: "fast", scrambleOpcodes: true });
+  const disabled = Crustfuscate.build("return 7", { seed: 909, preset: "fast", scrambleOpcodes: false });
+  assert.notEqual(enabled, disabled);
+  assert.ok(enabled.includes('"' + OPCODE_TOKEN_ALPHABET + '"'));
+  assert.match(enabled, /invalid opcode token/);
+  assert.doesNotMatch(enabled, /LOADK|LOADNIL|GETGLOBAL|CALL|RETURN/);
+});
+
+test("loader reports incompatible runtimes and verifies a secondary integrity checksum", () => {
+  const output = Crustfuscate.build("return 7", { seed: 319, preset: "fast" });
+  assert.equal(checksumAdler32("Wikipedia"), 0x11E60398);
+  assert.match(output, /incompatible Lua environment/);
+  assert.match(output, /secondary integrity check/);
+  assert.match(output, /ADLER=/);
+  assert.match(output, /invalid encoded data/);
+  assert.match(output, /b\*65536\.0\+a/);
+  assert.match(output, /codeStr=codeStr, opk=OPK/);
+});
+
 test("instruction encoding preserves signed jumps and zero-fills unused operands", () => {
   const keys = { k0: 1, k1: 2, k2: 3, k3: 4, k4: 5 };
   const fields = encryptInstruction({ op: "JMP", args: [-1] }, { JMP: 11 }, keys)
-    .split("\x01")
-    .map(Number);
+    .split("\x01");
   assert.equal(fields.length, 5);
+  assert.equal(decodeOpcodeToken(fields[0]), (11 ^ keys.k0) & 0xFF);
 
   function decodeWord(value, key) {
     let result = 0;
@@ -207,9 +269,9 @@ test("instruction encoding preserves signed jumps and zero-fills unused operands
     return result >>> 0;
   }
 
-  assert.equal(decodeWord(fields[1], keys.k1), 0xFFFFFFFF);
-  assert.deepEqual(fields.slice(2).map((value, index) => decodeWord(value, keys["k" + (index + 2)])), [0, 0, 0]);
-  const decoder = emitLoop([11], { 11: "JMP" });
+  assert.equal(decodeWord(Number(fields[1]), keys.k1), 0xFFFFFFFF);
+  assert.deepEqual(fields.slice(2).map((value, index) => decodeWord(Number(value), keys["k" + (index + 2)])), [0, 0, 0]);
+  const decoder = emitLoop([11], { 11: "JMP" }, OPCODE_TOKEN_ALPHABET);
   assert.match(decoder, /if dec >= 2147483648 then dec = dec - 4294967296 end/);
   assert.match(decoder, /invalid instruction field count/);
   assert.match(decoder, /invalid opcode/);
@@ -248,7 +310,7 @@ test("VM call handler preserves nil-containing multiple return tuples", () => {
   const handler = handlerFor("CALL").join("\n");
   assert.match(handler, /local results=pack\(fn\(/);
   assert.match(handler, /R\[base\+k-1\]=results\[k\]/);
-  const runtime = emitLoop([1], { 1: "CALL" });
+  const runtime = emitLoop([1], { 1: "CALL" }, OPCODE_TOKEN_ALPHABET);
   assert.match(runtime, /n=select\("#", \.\.\.\)/);
 });
 
@@ -270,7 +332,7 @@ test("vararg VM preserves false and nil slots", () => {
   const handler = handlerFor("VARARG").join("\n");
   assert.match(handler, /if k <= vaCount then/);
   assert.match(handler, /R\[a\[1\]\+k-1\]=nil/);
-  const runtime = emitLoop([1], { 1: "VARARG" });
+  const runtime = emitLoop([1], { 1: "VARARG" }, OPCODE_TOKEN_ALPHABET);
   assert.match(runtime, /vaCount = math.max\(0, nargs - F.nparams\)/);
   assert.match(runtime, /va\[i\] = args\[F.nparams \+ i\]/);
 });
@@ -324,9 +386,9 @@ test("register permutation preserves implicit CALL and RETURN windows", () => {
 test("build records each declared target and rejects unknown target labels", () => {
   for (const target of ["lua51", "lua54", "luau"]) {
     const output = Crustfuscate.build("return 7", { target, preset: "fast", seed: 6 });
-    assert.ok(output.startsWith("-- Crustfuscate v2.3.3 | target=" + target));
-    assert.ok(output.includes("\nreturn(function()"));
-    assert.ok(output.endsWith("end)()"));
+    assert.ok(output.startsWith("-- [[ Obfuscated using Crustfuscate discord.gg/J73hGz7NJq https://custfuscate.cv/ ]]"));
+    assert.ok(output.includes("\nreturn setmetatable({}, {__call=function()"));
+    assert.ok(output.endsWith("end})()"));
   }
   assert.throws(() => Crustfuscate.build("return 7", { target: "unknown" }), /unsupported target/);
 });
@@ -336,25 +398,38 @@ test("public build keeps deterministic output for a fixed seed", () => {
   const options = { seed: 777, preset: "strong", target: "luau" };
   const output = Crustfuscate.build(source, options);
   assert.equal(output, Crustfuscate.build(source, options));
+  assert.equal(output, Crustfuscate.build(source, { ...options, preset: "fast" }));
+  assert.equal(output, Crustfuscate.build(source, { ...options, preset: "max" }));
   assert.throws(() => Crustfuscate.build(source, { target: "lua99" }), /unsupported target/);
   for (const opcode of ISA) assert.equal(output.includes(JSON.stringify(opcode)), false, opcode);
   assert.equal((output.match(/\blocal OPK=/g) || []).length, 1);
-  assert.ok(output.indexOf("local OPK=") < output.indexOf("local function __decInstr"));
+  assert.ok(output.indexOf("local OPK=") < output.indexOf("local function __decode"));
   assert.equal((output.match(/\blocal function unxor/g) || []).length, 1);
-  assert.ok(output.indexOf("local function unxor") < output.indexOf("local function __decInstr"));
+  assert.ok(output.indexOf("local function unxor") < output.indexOf("local function __decode"));
   assert.match(output, /__verify\(\)/);
   assert.doesNotMatch(output, /pcall\(__verify\)/);
   assert.ok(output.includes("local _ENV = _ENV or (getfenv and getfenv(0)) or _G"));
 });
 
+test("build profiles control generated size and reject unknown profiles", () => {
+  const source = Array.from({ length: 24 }, (_, i) => "local value" + i + " = " + i).join("\n") +
+    "\nreturn value23";
+  const compact = Crustfuscate.build(source, { seed: 777, profile: "compact" });
+  const balanced = Crustfuscate.build(source, { seed: 777, profile: "balanced" });
+  const max = Crustfuscate.build(source, { seed: 777, profile: "max" });
+  assert.ok(compact.length < balanced.length);
+  assert.ok(balanced.length < max.length);
+  assert.throws(() => Crustfuscate.build(source, { profile: "unknown" }), /unsupported profile/);
+});
+
 test("Lua minifier preserves strings and the provenance watermark", () => {
   const source = [
-    "-- Crustfuscate v2.3.3 | target=lua51 | preset=fast",
+    "-- [[ Obfuscated using Crustfuscate discord.gg/J73hGz7NJq https://custfuscate.cv/ ]]",
     "local text = \"keep  these -- bytes\" -- remove this comment",
     "return text",
   ].join("\n");
   const minified = minifyLua(source);
-  assert.match(minified, /^-- Crustfuscate v2\.3\.3 \| target=lua51 \| preset=fast\n/);
+  assert.match(minified, /^-- \[\[ Obfuscated using Crustfuscate discord\.gg\/J73hGz7NJq https:\/\/custfuscate\.cv\/ \]\]\n/);
   assert.ok(minified.includes('"keep  these -- bytes"'));
   assert.ok(!minified.includes("remove this comment"));
   assert.equal(minified.split("\n").length, 2);
